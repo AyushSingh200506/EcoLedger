@@ -1,0 +1,57 @@
+import React from 'react';
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import Layout from './components/Layout';
+import Login from './pages/Login';
+import Register from './pages/Register';
+import Dashboard from './pages/Dashboard';
+import Activities from './pages/Activities';
+import Documents from './pages/Documents';
+import Analytics from './pages/Analytics';
+import Recommendations from './pages/Recommendations';
+import Simulator from './pages/Simulator';
+import Reports from './pages/Reports';
+import CompanyProfile from './pages/CompanyProfile';
+
+function ProtectedRoute({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+        Loading EcoLedger...
+      </div>
+    );
+  }
+  if (!user) return <Navigate to="/login" replace />;
+  return children;
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/register" element={<Register />} />
+          <Route
+            path="/"
+            element={
+              <ProtectedRoute>
+                <Layout />
+              </ProtectedRoute>
+            }
+          >
+            <Route index element={<Dashboard />} />
+            <Route path="activities" element={<Activities />} />
+            <Route path="documents" element={<Documents />} />
+            <Route path="analytics" element={<Analytics />} />
+            <Route path="recommendations" element={<Recommendations />} />
+            <Route path="simulator" element={<Simulator />} />
+            <Route path="reports" element={<Reports />} />
+            <Route path="profile" element={<CompanyProfile />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </AuthProvider>
+  );
+}

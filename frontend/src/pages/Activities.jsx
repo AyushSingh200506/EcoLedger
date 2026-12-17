@@ -1,0 +1,631 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Plus,
+  Upload,
+  CheckCircle2,
+  AlertCircle,
+  Trash2,
+  Sparkles,
+  FileCheck,
+} from 'lucide-react';
+import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { ScopeBadge } from '../components/ScopeBadge';
+
+const ACTIVITY_PRESETS = {
+  electricity: {
+    label: 'Electricity (Grid Power · Scope 2)',
+    subTypes: [{ value: 'grid', label: 'Grid Electricity' }],
+    units: ['kWh', 'MWh'],
+  },
+  fuel: {
+    label: 'Fuel Combustion (Generator / Vehicles · Scope 1)',
+    subTypes: [
+      { value: 'diesel', label: 'Diesel (DG Set)' },
+      { value: 'petrol', label: 'Petrol (Vehicles)' },
+      { value: 'lpg', label: 'LPG (Furnace / Heating)' },
+      { value: 'natural_gas', label: 'Natural Gas (Boiler)' },
+    ],
+    units: ['litre', 'kL', 'kg', 'm3'],
+  },
+  purchased_material: {
+    label: 'Purchased Raw Materials (Scope 3)',
+    subTypes: [
+      { value: 'steel', label: 'Virgin Steel' },
+      { value: 'recycled_steel', label: 'Recycled Steel (EAF)' },
+      { value: 'plastic', label: 'Industrial Plastic (PP/HDPE)' },
+      { value: 'packaging', label: 'Cardboard & Packaging' },
+      { value: 'aluminum', label: 'Primary Aluminum' },
+      { value: 'copper', label: 'Copper' },
+    ],
+    units: ['kg', 'tonne'],
+  },
+};
+
+export default function Activities() {
+  const { selectedPeriod } = useAuth();
+  const [tab, setTab] = useState('manual'); // 'manual' | 'upload'
+  const [activities, setActivities] = useState([]);
+  const [scopeFilter, setScopeFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [banner, setBanner] = useState(null);
+
+  // Manual form
+  const [manual, setManual] = useState({
+    activityType: 'electricity',
+    subType: 'grid',
+    quantity: '',
+    unit: 'kWh',
+    reportingPeriodKey: selectedPeriod,
+    costAmount: '',
+    supplierName: '',
+    notes: '',
+  });
+
+  // Upload & OCR verification state
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadedDoc, setUploadedDoc] = useState(null);
+  const [verifyForm, setVerifyForm] = useState(null);
+
+  useEffect(() => {
+    setManual((m) => ({ ...m, reportingPeriodKey: selectedPeriod }));
+  }, [selectedPeriod]);
+
+  const fetchActivities = async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (selectedPeriod) params.set('period', selectedPeriod);
+      if (scopeFilter) params.set('scope', scopeFilter);
+      const { data } = await api.get(`/activities?${params.toString()}`);
+      setActivities(data);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchActivities();
+  }, [selectedPeriod, scopeFilter]);
+
+  const handleActivityTypeChange = (newType) => {
+    const preset = ACTIVITY_PRESETS[newType];
+    setManual((m) => ({
+      ...m,
+      activityType: newType,
+      subType: preset.subTypes[0].value,
+      unit: preset.units[0],
+    }));
+  };
+
+  const handleManualSubmit = async (e) => {
+    e.preventDefault();
+    setBanner(null);
+    try {
+      const payload = {
+        activityType: manual.activityType,
+        subType: manual.subType,
+        fuelType: manual.activityType === 'fuel' ? manual.subType : null,
+        materialType: manual.activityType === 'purchased_material' ? manual.subType : null,
+        quantity: Number(manual.quantity),
+        unit: manual.unit,
+        reportingPeriodKey: manual.reportingPeriodKey,
+        costAmount: Number(manual.costAmount) || 0,
+        supplierName: manual.supplierName || null,
+        notes: manual.notes,
+      };
+      const { data } = await api.post('/activities', payload);
+      setBanner({
+        type: 'success',
+        text: `Saved & calculated: ${data.calculation?.emissions?.value || 0} kg CO₂e (${data.calculation?.status})`,
+      });
+      setManual((m) => ({ ...m, quantity: '', costAmount: '', supplierName: '', notes: '' }));
+      fetchActivities();
+    } catch (err) {
+      setBanner({ type: 'error', text: err.response?.data?.error || 'Failed to save activity' });
+    }
+  };
+
+  const handleUploadAndExtract = async (e) => {
+    e.preventDefault();
+    if (!selectedFile) return;
+    setUploading(true);
+    setBanner(null);
+    setUploadedDoc(null);
+    setVerifyForm(null);
+
+    try {
+      const fd = new FormData();
+      fd.append('file', selectedFile);
+      const upRes = await api.post('/documents/upload', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const doc = upRes.data;
+
+      const procRes = await api.post(`/documents/${doc._id}/process`);
+      const processed = procRes.data;
+      setUploadedDoc(processed);
+
+      const ext = processed.extractedData || {};
+      setVerifyForm({
+        activityType: ext.activityType || 'electricity',
+        subType: ext.subType || ext.fuelType || ext.materialType || 'grid',
+        quantity: ext.quantity ?? '',
+        unit: ext.unit || 'kWh',
+        reportingPeriodKey: ext.billingMonth || selectedPeriod,
+        amount: ext.amount ?? '',
+        supplierName: ext.supplierName || '',
+        invoiceNumber: ext.invoiceNumber || '',
+        allowDuplicate: false,
+      });
+    } catch (err) {
+      setBanner({ type: 'error', text: err.response?.data?.error || 'Extraction failed' });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleConfirmExtracted = async (e) => {
+    e.preventDefault();
+    if (!uploadedDoc || !verifyForm) return;
+    setBanner(null);
+    try {
+      await api.patch(`/documents/${uploadedDoc._id}/confirm`, {
+        ...verifyForm,
+        fuelType: verifyForm.activityType === 'fuel' ? verifyForm.subType : null,
+        materialType: verifyForm.activityType === 'purchased_material' ? verifyForm.subType : null,
+        quantity: Number(verifyForm.quantity),
+        amount: Number(verifyForm.amount) || 0,
+      });
+      setBanner({
+        type: 'success',
+        text: 'Verified invoice saved to activity ledger and carbon emissions recalculated!',
+      });
+      setUploadedDoc(null);
+      setVerifyForm(null);
+      setSelectedFile(null);
+      fetchActivities();
+    } catch (err) {
+      setBanner({ type: 'error', text: err.response?.data?.error || 'Confirmation failed' });
+    }
+  };
+
+  const handleDelete = async (id) => {
+    await api.delete(`/activities/${id}`);
+    fetchActivities();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900">Activity Records & Bill Upload</h1>
+        <p className="text-sm text-slate-500">
+          Enter electricity, fuel, or material records manually or extract directly from PDF/image invoices.
+        </p>
+      </div>
+
+      {banner && (
+        <div
+          className={`p-3.5 rounded-xl border text-sm flex items-center gap-2.5 ${
+            banner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {banner.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{banner.text}</span>
+        </div>
+      )}
+
+      {/* Dual Entry Card */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="border-b border-slate-200 flex">
+          <button
+            onClick={() => setTab('manual')}
+            className={`px-5 py-3 text-sm font-medium flex items-center gap-2 border-b-2 transition ${
+              tab === 'manual'
+                ? 'border-emerald-600 text-emerald-700 bg-emerald-50/40'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <Plus className="w-4 h-4" /> Manual Activity Entry
+          </button>
+          <button
+            onClick={() => setTab('upload')}
+            className={`px-5 py-3 text-sm font-medium flex items-center gap-2 border-b-2 transition ${
+              tab === 'upload'
+                ? 'border-emerald-600 text-emerald-700 bg-emerald-50/40'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <Upload className="w-4 h-4" /> Upload Bill / Invoice (OCR + AI)
+          </button>
+        </div>
+
+        <div className="p-5">
+          {tab === 'manual' ? (
+            <form onSubmit={handleManualSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Activity Type</label>
+                <select
+                  value={manual.activityType}
+                  onChange={(e) => handleActivityTypeChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {Object.entries(ACTIVITY_PRESETS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Category / Material / Fuel</label>
+                <select
+                  value={manual.subType}
+                  onChange={(e) => setManual((m) => ({ ...m, subType: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {ACTIVITY_PRESETS[manual.activityType].subTypes.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Reporting Month</label>
+                <input
+                  type="month"
+                  required
+                  value={manual.reportingPeriodKey}
+                  onChange={(e) => setManual((m) => ({ ...m, reportingPeriodKey: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Quantity *</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  required
+                  value={manual.quantity}
+                  onChange={(e) => setManual((m) => ({ ...m, quantity: e.target.value }))}
+                  placeholder="e.g., 5000"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>
+                <select
+                  value={manual.unit}
+                  onChange={(e) => setManual((m) => ({ ...m, unit: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  {ACTIVITY_PRESETS[manual.activityType].units.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Total Cost (INR)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={manual.costAmount}
+                  onChange={(e) => setManual((m) => ({ ...m, costAmount: e.target.value }))}
+                  placeholder="e.g., 42000"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Supplier / Utility Name</label>
+                <input
+                  value={manual.supplierName}
+                  onChange={(e) => setManual((m) => ({ ...m, supplierName: e.target.value }))}
+                  placeholder="e.g., HPSEB State Grid / XYZ Steel Traders"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition"
+                >
+                  Save & Calculate Emissions
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-5">
+              <form onSubmit={handleUploadAndExtract} className="flex flex-col sm:flex-row gap-4 items-start sm:items-end">
+                <div className="flex-1 w-full">
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    Select Electricity Bill, Fuel Invoice, or Raw Material Invoice (PDF / PNG / JPG / TXT)
+                  </label>
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv"
+                    onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                    className="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 border border-slate-300 rounded-lg p-1.5"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!selectedFile || uploading}
+                  className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-lg flex items-center gap-2 transition disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  {uploading ? 'Extracting...' : 'Extract Invoice Data'}
+                </button>
+              </form>
+
+              {/* Human-in-the-loop Verification Screen */}
+              {uploadedDoc && verifyForm && (
+                <form
+                  onSubmit={handleConfirmExtracted}
+                  className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <FileCheck className="w-5 h-5 text-emerald-700" />
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Review Extracted Invoice Details Before Saving
+                        </h3>
+                        <p className="text-xs text-slate-600">
+                          Engine: {uploadedDoc.extractionEngine} · Method: {uploadedDoc.extractedData?.extractionMethod} · Confidence:{' '}
+                          <strong>{Math.round((uploadedDoc.extractedData?.confidence || 0.7) * 100)}%</strong>
+                        </p>
+                      </div>
+                    </div>
+                    {uploadedDoc.isDuplicate && (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-semibold border border-amber-300">
+                        Duplicate File Detected
+                      </span>
+                    )}
+                  </div>
+
+                  {uploadedDoc.extractedData?.warnings?.length > 0 && (
+                    <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                      {uploadedDoc.extractedData.warnings.join(' ')}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Activity Type</label>
+                      <select
+                        value={verifyForm.activityType}
+                        onChange={(e) => {
+                          const t = e.target.value;
+                          setVerifyForm((v) => ({
+                            ...v,
+                            activityType: t,
+                            subType: ACTIVITY_PRESETS[t].subTypes[0].value,
+                            unit: ACTIVITY_PRESETS[t].units[0],
+                          }));
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        {Object.entries(ACTIVITY_PRESETS).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Sub-Type / Material</label>
+                      <select
+                        value={verifyForm.subType}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, subType: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        {ACTIVITY_PRESETS[verifyForm.activityType]?.subTypes.map((st) => (
+                          <option key={st.value} value={st.value}>
+                            {st.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Billing Month</label>
+                      <input
+                        type="month"
+                        required
+                        value={verifyForm.reportingPeriodKey}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, reportingPeriodKey: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Extracted Quantity *</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        required
+                        value={verifyForm.quantity}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, quantity: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Unit</label>
+                      <select
+                        value={verifyForm.unit}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, unit: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      >
+                        {ACTIVITY_PRESETS[verifyForm.activityType]?.units.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Amount (INR)</label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={verifyForm.amount}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, amount: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  {uploadedDoc.isDuplicate && (
+                    <label className="flex items-center gap-2 text-xs text-amber-900">
+                      <input
+                        type="checkbox"
+                        checked={verifyForm.allowDuplicate}
+                        onChange={(e) => setVerifyForm((v) => ({ ...v, allowDuplicate: e.target.checked }))}
+                      />
+                      Confirm saving even though this file matches a previously uploaded document
+                    </label>
+                  )}
+
+                  <div className="flex justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUploadedDoc(null);
+                        setVerifyForm(null);
+                      }}
+                      className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg"
+                    >
+                      Verify & Add to Carbon Ledger
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Activity Ledger Table */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Activity Ledger ({selectedPeriod}) — {activities.length} records
+          </h2>
+          <select
+            value={scopeFilter}
+            onChange={(e) => setScopeFilter(e.target.value)}
+            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+          >
+            <option value="">All Scopes</option>
+            <option value="1">Scope 1 (Fuel)</option>
+            <option value="2">Scope 2 (Electricity)</option>
+            <option value="3">Scope 3 (Materials)</option>
+          </select>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">
+              <tr>
+                <th className="px-4 py-3">Activity</th>
+                <th className="px-4 py-3">Scope</th>
+                <th className="px-4 py-3">Quantity</th>
+                <th className="px-4 py-3">Cost (INR)</th>
+                <th className="px-4 py-3">Emissions</th>
+                <th className="px-4 py-3">Source</th>
+                <th className="px-4 py-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                    Loading records...
+                  </td>
+                </tr>
+              ) : activities.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                    No records for {selectedPeriod}. Add an activity or upload an invoice above.
+                  </td>
+                </tr>
+              ) : (
+                activities.map((a) => (
+                  <tr key={a._id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900 capitalize">
+                        {(a.subType || a.activityType).replace(/_/g, ' ')}
+                      </div>
+                      {a.supplierName && <div className="text-xs text-slate-500">{a.supplierName}</div>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <ScopeBadge scope={a.calculation?.scope} />
+                    </td>
+                    <td className="px-4 py-3 font-medium">
+                      {a.quantity.toLocaleString()} {a.unit}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600">
+                      ₹{(a.cost?.amount || 0).toLocaleString()}
+                    </td>
+                    <td className="px-4 py-3">
+                      {a.calculation?.status === 'calculated' ? (
+                        <div>
+                          <span className="font-semibold text-slate-900">
+                            {a.calculation.emissions?.value?.toLocaleString()} kg CO₂e
+                          </span>
+                          <div className="text-[11px] text-slate-400">
+                            EF: {a.calculation.emissionFactor?.value} (v{a.calculation.emissionFactor?.version})
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-amber-700 font-medium">
+                          {a.calculation?.status || 'Pending'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-xs capitalize text-slate-600">{a.sourceType}</td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        onClick={() => handleDelete(a._id)}
+                        className="p-1.5 text-slate-400 hover:text-red-600 rounded transition"
+                        title="Delete record"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

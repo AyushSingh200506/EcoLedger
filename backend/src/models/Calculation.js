@@ -1,0 +1,40 @@
+const mongoose = require('mongoose');
+const { createModel } = require('../config/createModel');
+
+const calculationSchema = new mongoose.Schema(
+  {
+    organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+    activityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Activity', required: true, index: true },
+    status: {
+      type: String,
+      enum: ['calculated', 'incomplete_missing_factor', 'rejected_invalid_input'],
+      default: 'calculated',
+    },
+    errorMessage: { type: String, default: null },
+    scope: { type: Number, enum: [1, 2, 3, null], default: null },
+    activityQuantity: { type: Number, required: true },
+    activityUnit: { type: String, required: true },
+    normalizedQuantity: { type: Number, default: null },
+    normalizedUnit: { type: String, default: null },
+    emissionFactor: {
+      factorId: { type: mongoose.Schema.Types.ObjectId, ref: 'EmissionFactor', default: null },
+      code: { type: String, default: null },
+      name: { type: String, default: null },
+      value: { type: Number, default: null },
+      unit: { type: String, default: null },
+      version: { type: Number, default: null },
+      reportingYear: { type: Number, default: null },
+    },
+    emissions: {
+      value: { type: Number, default: 0 },
+      unit: { type: String, default: 'kgCO2e' },
+    },
+    calculationMethod: { type: String, default: 'activity_based' },
+    dataQuality: { type: String, enum: ['activity_based', 'estimated', 'supplier_specific'], default: 'activity_based' },
+    reportingPeriod: { type: String, required: true, index: true },
+    calculatedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true }
+);
+
+module.exports = createModel('Calculation', calculationSchema);

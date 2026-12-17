@@ -1,0 +1,352 @@
+"""Structured invoice extraction via LLM (Gemini/OpenAI) with deterministic fallback."""
+
+import base64
+import json
+import os
+import re
+from datetime import datetime
+from typing import List, Optional
+
+import httpx
+from pydantic import BaseModel, Field
+
+
+class ExtractedInvoiceData(BaseModel):
+    documentType: str = "other"  # electricity_bill | fuel_invoice | material_invoice | other
+    activityType: str = "electricity"  # electricity | fuel | purchased_material
+    category: str = "purchased_electricity"
+    subType: Optional[str] = None
+    fuelType: Optional[str] = None
+    materialType: Optional[str] = None
+    quantity: Optional[float] = Field(default=None, ge=0)
+    unit: str = "kWh"
+    amount: Optional[float] = Field(default=None, ge=0)
+    currency: str = "INR"
+    date: Optional[str] = None
+    billingMonth: Optional[str] = None
+    supplierName: Optional[str] = None
+    invoiceNumber: Optional[str] = None
+    confidence: float = Field(default=0.75, ge=0.0, le=1.0)
+    extractionMethod: str = "deterministic_parser"
+    warnings: List[str] = Field(default_factory=list)
+
+
+EXTRACTION_PROMPT = """You are an AI data extraction service for EcoLedger (an MSME carbon accounting app).
+Extract structured manufacturing activity data from the invoice/bill below and return ONLY valid JSON matching this schema:
+{
+  "documentType": "electricity_bill | fuel_invoice | material_invoice | other",
+  "activityType": "electricity | fuel | purchased_material",
+  "category": "purchased_electricity | stationary_combustion | mobile_combustion | purchased_goods",
+  "subType": "grid | diesel | petrol | lpg | natural_gas | steel | recycled_steel | plastic | aluminum | copper | packaging",
+  "fuelType": "diesel | petrol | lpg | natural_gas | null",
+  "materialType": "steel | recycled_steel | plastic | aluminum | copper | packaging | null",
+  "quantity": number or null,
+  "unit": "kWh | MWh | litre | kg | tonne | m3",
+  "amount": number or null,
+  "currency": "INR",
+  "date": "YYYY-MM-DD or null",
+  "billingMonth": "YYYY-MM or null",
+  "supplierName": "string or null",
+  "invoiceNumber": "string or null",
+  "confidence": number between 0 and 1
+}
+Never calculate carbon emissions. Extract only observed fields.
+"""
+
+
+def _parse_number(raw: str) -> Optional[float]:
+    try:
+        return float(raw.replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+def _normalize_date(raw_date: str) -> Optional[str]:
+    cleaned = raw_date.strip()
+    formats = [
+        "%Y-%m-%d",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+        "%d %B %Y",
+        "%d %b %Y",
+        "%B %d, %Y",
+        "%b %d, %Y",
+    ]
+    for fmt in formats:
+        try:
+            return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
+    """Rule-based Indian MSME invoice parser used as a zero-key reliable fallback."""
+    text = raw_text or ""
+    lower = text.lower()
+    warnings: List[str] = []
+
+    # Detect invoice number
+    inv_match = re.search(
+        r"(?:invoice\s*(?:no|number|#)|bill\s*(?:no|number|#))\s*[:\-]?\s*([A-Z0-9\-\/]+)",
+        text,
+        re.IGNORECASE,
+    )
+    invoice_number = inv_match.group(1).strip() if inv_match else None
+
+    # Detect date
+    date_iso: Optional[str] = None
+    date_patterns = [
+        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})",
+        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})",
+        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})",
+        r"\b(\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b",
+    ]
+    for pat in date_patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            date_iso = _normalize_date(m.group(1))
+            if date_iso:
+                break
+
+    billing_month = date_iso[:7] if date_iso else None
+    if not billing_month:
+        month_match = re.search(
+            r"(?:billing\s*(?:month|period)|period)\s*[:\-]?\s*([A-Za-z]+\s+\d{4}|\d{4}-\d{2})",
+            text,
+            re.IGNORECASE,
+        )
+        if month_match:
+            val = month_match.group(1).strip()
+            if re.match(r"^\d{4}-\d{2}$", val):
+                billing_month = val
+            else:
+                for fmt in ("%B %Y", "%b %Y"):
+                    try:
+                        billing_month = datetime.strptime(val, fmt).strftime("%Y-%m")
+                        break
+                    except ValueError:
+                        pass
+
+    # Detect supplier / utility name
+    supplier_match = re.search(
+        r"(?:supplier|vendor|from|utility|board|company)\s*[:\-]\s*([^\n\r]+)",
+        text,
+        re.IGNORECASE,
+    )
+    supplier_name = supplier_match.group(1).strip()[:80] if supplier_match else None
+
+    # Detect total amount (Rs., INR, ₹)
+    amount: Optional[float] = None
+    amt_match = re.search(
+        r"(?:total\s*(?:amount|payable|bill)|net\s*payable|grand\s*total|amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)",
+        text,
+        re.IGNORECASE,
+    )
+    if amt_match:
+        amount = _parse_number(amt_match.group(1))
+
+    # Classify document & extract quantity + unit
+    # Priority: electricity -> fuel -> purchased_material
+    if any(k in lower for k in ["kwh", "mwh", "electricity", "units consumed", "power supply", "discom", "hpseb"]):
+        doc_type = "electricity_bill"
+        act_type = "electricity"
+        category = "purchased_electricity"
+        sub_type = "grid"
+        fuel_type = None
+        mat_type = None
+        qty_match = re.search(
+            r"(?:consumption|units\s*consumed|energy\s*consumed|billed\s*units|quantity)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(kwh|mwh|units)?",
+            text,
+            re.IGNORECASE,
+        )
+        if not qty_match:
+            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kwh|mwh)\b", text, re.IGNORECASE)
+        quantity = _parse_number(qty_match.group(1)) if qty_match else None
+        raw_unit = (qty_match.group(2) or "kWh").lower() if qty_match else "kwh"
+        unit = "MWh" if raw_unit == "mwh" else "kWh"
+
+    elif any(k in lower for k in ["diesel", "petrol", "hsd", "lpg", "natural gas", "fuel"]):
+        doc_type = "fuel_invoice"
+        act_type = "fuel"
+        mat_type = None
+        if "petrol" in lower or "gasoline" in lower:
+            fuel_type = "petrol"
+            category = "mobile_combustion"
+        elif "lpg" in lower:
+            fuel_type = "lpg"
+            category = "stationary_combustion"
+        elif "natural gas" in lower or "png" in lower or "cng" in lower:
+            fuel_type = "natural_gas"
+            category = "stationary_combustion"
+        else:
+            fuel_type = "diesel"
+            category = "stationary_combustion"
+        sub_type = fuel_type
+
+        qty_match = re.search(
+            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|m3|scm)?",
+            text,
+            re.IGNORECASE,
+        )
+        if not qty_match:
+            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl)\b", text, re.IGNORECASE)
+        quantity = _parse_number(qty_match.group(1)) if qty_match else None
+        raw_u = (qty_match.group(2) or "litre").lower() if qty_match else "litre"
+        if raw_u in {"kl"}:
+            unit = "kL"
+        elif raw_u == "kg":
+            unit = "kg"
+        elif raw_u in {"m3", "scm"}:
+            unit = "m3"
+        else:
+            unit = "litre"
+
+    else:
+        doc_type = "material_invoice"
+        act_type = "purchased_material"
+        category = "purchased_goods"
+        fuel_type = None
+        if "recycled steel" in lower:
+            mat_type = "recycled_steel"
+        elif "steel" in lower or "iron" in lower or "ms rod" in lower or "sheet" in lower:
+            mat_type = "steel"
+        elif "plastic" in lower or "polypropylene" in lower or "hdpe" in lower or "pvc" in lower or "polymer" in lower:
+            mat_type = "plastic"
+        elif "aluminum" in lower or "aluminium" in lower:
+            mat_type = "aluminum"
+        elif "copper" in lower:
+            mat_type = "copper"
+        elif "packaging" in lower or "carton" in lower or "corrugated" in lower or "box" in lower:
+            mat_type = "packaging"
+        else:
+            mat_type = "steel"
+            warnings.append("Material type inferred as 'steel' by default; please verify before saving.")
+        sub_type = mat_type
+
+        qty_match = re.search(
+            r"(?:quantity|qty|net\s*weight|weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(kg|kilograms|tonnes|tonne|mt|tons)?",
+            text,
+            re.IGNORECASE,
+        )
+        if not qty_match:
+            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kg|tonnes|tonne|mt)\b", text, re.IGNORECASE)
+        quantity = _parse_number(qty_match.group(1)) if qty_match else None
+        raw_u = (qty_match.group(2) or "kg").lower() if qty_match else "kg"
+        unit = "tonne" if raw_u in {"tonne", "tonnes", "mt", "tons"} else "kg"
+
+    # Compute heuristic confidence
+    score = 0.55
+    if quantity is not None:
+        score += 0.22
+    else:
+        warnings.append("Could not confidently detect quantity; please enter manually.")
+    if amount is not None:
+        score += 0.10
+    if date_iso or billing_month:
+        score += 0.08
+    if invoice_number:
+        score += 0.03
+
+    return ExtractedInvoiceData(
+        documentType=doc_type,
+        activityType=act_type,
+        category=category,
+        subType=sub_type,
+        fuelType=fuel_type,
+        materialType=mat_type,
+        quantity=quantity,
+        unit=unit,
+        amount=amount,
+        currency="INR",
+        date=date_iso,
+        billingMonth=billing_month,
+        supplierName=supplier_name,
+        invoiceNumber=invoice_number,
+        confidence=round(min(score, 0.98), 2),
+        extractionMethod="deterministic_parser",
+        warnings=warnings,
+    )
+
+
+async def _call_gemini(
+    raw_text: str, image_bytes: Optional[bytes], mime_type: Optional[str], api_key: str
+) -> Optional[ExtractedInvoiceData]:
+    parts = [{"text": EXTRACTION_PROMPT + "\n\nDocument text:\n" + (raw_text or "[See attached image]")}]
+    if image_bytes and mime_type and mime_type.startswith("image/"):
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": mime_type,
+                    "data": base64.b64encode(image_bytes).decode("utf-8"),
+                }
+            }
+        )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            text_out = data["candidates"][0]["content"]["parts"][0]["text"]
+            parsed = json.loads(text_out)
+            parsed["extractionMethod"] = "gemini_llm"
+            return ExtractedInvoiceData(**parsed)
+    except Exception:
+        return None
+
+
+async def _call_openai(raw_text: str, api_key: str) -> Optional[ExtractedInvoiceData]:
+    if not raw_text.strip():
+        return None
+    url = "https://api.openai.com/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {
+        "model": "gpt-4o-mini",
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": EXTRACTION_PROMPT},
+            {"role": "user", "content": raw_text},
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            text_out = data["choices"][0]["message"]["content"]
+            parsed = json.loads(text_out)
+            parsed["extractionMethod"] = "openai_llm"
+            return ExtractedInvoiceData(**parsed)
+    except Exception:
+        return None
+
+
+async def structure_invoice(
+    raw_text: str,
+    image_bytes: Optional[bytes] = None,
+    mime_type: Optional[str] = None,
+) -> ExtractedInvoiceData:
+    """Structure extracted text (or image) using configured LLM, falling back to deterministic parser."""
+    gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("LLM_API_KEY")
+    openai_key = os.getenv("OPENAI_API_KEY")
+
+    if gemini_key:
+        res = await _call_gemini(raw_text, image_bytes, mime_type, gemini_key)
+        if res is not None:
+            return res
+
+    if openai_key:
+        res = await _call_openai(raw_text, openai_key)
+        if res is not None:
+            return res
+
+    return deterministic_parse_invoice(raw_text)
