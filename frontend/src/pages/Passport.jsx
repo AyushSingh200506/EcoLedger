@@ -1,0 +1,211 @@
+import React, { useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { Leaf, ShieldAlert, ShieldCheck } from 'lucide-react';
+import api from '../services/api';
+
+export default function Passport() {
+  const { token } = useParams();
+  const [passport, setPassport] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    api
+      .get(`/passport/${token}`)
+      .then((res) => {
+        if (!active) return;
+        setPassport(res.data);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err.response?.data?.error || 'This Supplier Carbon Passport link is invalid, expired, or revoked.');
+      })
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
+        Loading Supplier Carbon Passport...
+      </div>
+    );
+  }
+
+  if (error || !passport) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white rounded-xl border border-slate-200 p-6 text-center space-y-3 shadow-sm">
+          <ShieldAlert className="w-8 h-8 text-amber-600 mx-auto" />
+          <h1 className="text-lg font-bold text-slate-900">Passport Unavailable</h1>
+          <p className="text-sm text-slate-600">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const { summary, dataQuality, activityRows, roadmap, disclosures } = passport;
+
+  return (
+    <div className="min-h-screen bg-slate-50 py-8 px-4">
+      <div className="max-w-5xl mx-auto space-y-6">
+        {/* Header */}
+        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center text-white">
+                <Leaf className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-slate-900">{passport.title || 'Supplier Carbon Passport'}</h1>
+                <p className="text-xs text-slate-500">
+                  {passport.organizationName} · Period: <strong>{passport.reportingPeriod}</strong> · Report ID:{' '}
+                  <code>{passport.reportId}</code>
+                </p>
+              </div>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-semibold">
+              {passport.notice || 'Self-reported estimate. Not third-party verified.'}
+            </span>
+          </div>
+
+          <div className="text-xs text-slate-600 flex flex-wrap gap-4 pt-2 border-t border-slate-100">
+            <span>Industry: {passport.industry} ({passport.companySize})</span>
+            {passport.location && <span>Location: {passport.location}</span>}
+            <span>Generated: {passport.generatedDate}</span>
+            {passport.expiresAt && <span>Link expires: {new Date(passport.expiresAt).toLocaleDateString()}</span>}
+          </div>
+        </div>
+
+        {/* Summary KPIs */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="text-xs text-slate-500">Total GHG Emissions</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1">
+              {(summary?.total || 0).toLocaleString()} <span className="text-xs font-normal">kg CO₂e</span>
+            </div>
+            <div className="text-xs text-slate-500 mt-0.5">
+              Excludes {dataQuality?.rejectedCount || 0} rejected & {dataQuality?.incompleteCount || 0} incomplete
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="text-xs text-slate-500">Scope Breakdown</div>
+            <div className="text-sm font-semibold text-slate-900 mt-1">
+              S1: {(summary?.scope1 || 0).toLocaleString()} kg · S2: {(summary?.scope2 || 0).toLocaleString()} kg
+            </div>
+            <div className="text-xs text-slate-600 mt-0.5">
+              S3 (Materials): {(summary?.scope3 || 0).toLocaleString()} kg
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="text-xs text-slate-500">Carbon Intensity</div>
+            <div className="text-xl font-bold text-slate-900 mt-1">
+              {summary?.carbonIntensity !== null && summary?.carbonIntensity !== undefined
+                ? `${summary.carbonIntensity} kg CO₂e per ${summary.singularUnit || 'unit'}`
+                : '—'}
+            </div>
+            <div className="text-xs text-slate-500 mt-0.5">{summary?.intensityBasis}</div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="text-xs text-slate-500">Data Quality</div>
+            <div className="text-xs text-slate-700 mt-1 space-y-0.5">
+              <div>Invoices: {dataQuality?.confirmedInvoiceCount || 0} ({dataQuality?.confirmedInvoiceSharePct || 0}%)</div>
+              <div>Manual: {dataQuality?.manualEntryCount || 0} ({dataQuality?.manualEntrySharePct || 0}%)</div>
+              <div>Estimated: {dataQuality?.estimatedCount || 0} ({dataQuality?.estimatedSharePct || 0}%)</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Activity Table */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-slate-200">
+            <h2 className="text-sm font-semibold text-slate-900">Activity & Emission Factor Ledger</h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
+                <tr>
+                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Category</th>
+                  <th className="px-4 py-2.5">Qty & Unit</th>
+                  <th className="px-4 py-2.5">Factor</th>
+                  <th className="px-4 py-2.5">Source & Version</th>
+                  <th className="px-4 py-2.5 text-right">CO₂e (kg)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(activityRows || []).map((r, i) => (
+                  <tr key={i}>
+                    <td className="px-4 py-2.5 whitespace-nowrap">{r.date}</td>
+                    <td className="px-4 py-2.5">{r.category}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">{r.quantity} {r.unit}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      {r.status === 'calculated' ? `${r.factorValue} ${r.factorUnit}` : r.status}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {r.status === 'calculated'
+                        ? `${r.factorSourceName} (v${r.factorVersion})${r.unverifiedFactor || r.sourceStatus === 'TODO_VERIFY' ? ' · Unverified factor' : ''}${r.markedIllustrative ? ' *' : ''}`
+                        : r.errorMessage || 'Excluded'}
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">
+                      {r.status === 'calculated' ? `${Number(r.emissionsKg).toLocaleString()}${r.markedIllustrative ? ' *' : ''}` : 'Excluded'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {passport.hasIllustrativeFactor && (
+            <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800">
+              * Indicates a factor marked TODO_VERIFY, an estimated secondary factor, or a factor year mismatch fallback.
+            </div>
+          )}
+        </div>
+
+        {/* Roadmap */}
+        {roadmap?.items?.length > 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Decarbonization Roadmap ({passport.reportingPeriod})</h2>
+              <p className="text-xs text-slate-500">
+                Assumptions Status: <strong>{roadmap.assumptionsStatus}</strong> · {roadmap.disclaimer}
+              </p>
+            </div>
+            <div className="space-y-2">
+              {roadmap.items.map((rec) => (
+                <div key={rec.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
+                  <div className="font-semibold text-slate-900">{rec.title}</div>
+                  <div className="text-slate-600">
+                    CAPEX: ₹{rec.estimatedInvestment.toLocaleString()} · Savings: ₹{rec.annualCostSavings.toLocaleString()}/yr ·
+                    CO₂ Cut: {rec.annualEmissionReduction.toLocaleString()} kg/yr · Payback: {rec.paybackMonths} mo
+                    {rec.ranges?.paybackMonths && (
+                      <span className="text-slate-500">
+                        {' '}({rec.ranges.paybackMonths.p10} to {rec.ranges.paybackMonths.p90} mo P10–P90)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Disclosures */}
+        {disclosures?.length > 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
+            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Transparency Disclosures
+            </div>
+            {disclosures.map((d, i) => (
+              <p key={i} className="text-xs text-slate-600">• {d}</p>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

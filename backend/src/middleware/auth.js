@@ -1,12 +1,15 @@
 const jwt = require('jsonwebtoken');
+const Organization = require('../models/Organization');
 const User = require('../models/User');
+const { getJwtAccessSecret, getJwtRefreshSecret, isDemoModeEnabled } = require('../config/secrets');
+const { DEMO_EMAIL } = require('../services/seedService');
 
 function getJwtSecret() {
-  return process.env.JWT_SECRET || 'ecoledger_dev_jwt_secret';
+  return getJwtAccessSecret();
 }
 
 function getRefreshSecret() {
-  return process.env.JWT_REFRESH_SECRET || 'ecoledger_dev_refresh_secret';
+  return getJwtRefreshSecret();
 }
 
 async function authenticate(req, res, next) {
@@ -22,6 +25,13 @@ async function authenticate(req, res, next) {
     const user = await User.findById(decoded.userId).select('-passwordHash -refreshTokenHash');
     if (!user) {
       return res.status(401).json({ error: 'Invalid authentication token' });
+    }
+    const org = await Organization.findById(user.organizationId).select('_id').lean();
+    if (!org) {
+      return res.status(401).json({ error: 'Invalid authentication token: organization not found' });
+    }
+    if (user.email === DEMO_EMAIL && !isDemoModeEnabled()) {
+      return res.status(401).json({ error: 'Demo mode is disabled' });
     }
 
     req.user = user;

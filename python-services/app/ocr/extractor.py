@@ -5,8 +5,15 @@ import os
 import shutil
 from typing import Optional, Tuple
 
-import pdfplumber
-from pypdf import PdfReader
+try:
+    import pdfplumber
+except ImportError:
+    pdfplumber = None
+
+try:
+    from pypdf import PdfReader
+except ImportError:
+    PdfReader = None
 
 
 def extract_text_from_bytes(
@@ -29,16 +36,17 @@ def extract_text_from_bytes(
     # 2. PDF documents
     if ext == ".pdf" or "pdf" in mime:
         text_chunks = []
-        try:
-            with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
-                for page in pdf.pages:
-                    page_text = page.extract_text() or ""
-                    if page_text.strip():
-                        text_chunks.append(page_text)
-        except Exception:
-            pass
+        if pdfplumber is not None:
+            try:
+                with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+                    for page in pdf.pages:
+                        page_text = page.extract_text() or ""
+                        if page_text.strip():
+                            text_chunks.append(page_text)
+            except Exception:
+                pass
 
-        if not text_chunks:
+        if not text_chunks and PdfReader is not None:
             try:
                 reader = PdfReader(io.BytesIO(file_bytes))
                 for page in reader.pages:

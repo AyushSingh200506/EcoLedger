@@ -99,12 +99,29 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {summary?.incompleteCount > 0 && (
-        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-center gap-3 text-sm">
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-          <span>
-            <strong>{summary.incompleteCount}</strong> activity record(s) lacked a matching emission factor and are flagged as incomplete rather than zeroed out.
-          </span>
+      {(summary?.excludedRecords?.length > 0 || summary?.incompleteCount > 0 || summary?.rejectedCount > 0) && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-start gap-3 text-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1.5">
+            <div>
+              <strong>{summary.excludedRecords?.length || (summary.incompleteCount || 0) + (summary.rejectedCount || 0)}</strong>{' '}
+              activity record(s) were excluded from emissions totals rather than zeroed out
+              {summary.incompleteCount > 0 ? ` (${summary.incompleteCount} incomplete` : ''}
+              {summary.rejectedCount > 0
+                ? `${summary.incompleteCount > 0 ? ', ' : ' ('}${summary.rejectedCount} rejected`
+                : ''}
+              {(summary.incompleteCount > 0 || summary.rejectedCount > 0) ? ')' : ''}:
+            </div>
+            {summary.excludedRecords?.length > 0 && (
+              <ul className="list-disc pl-5 space-y-0.5 text-xs text-amber-800">
+                {summary.excludedRecords.map((rec, idx) => (
+                  <li key={`${rec.activityId}-${idx}`}>
+                    <strong>{rec.label}</strong> ({rec.status}): {rec.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 
@@ -136,6 +153,13 @@ export default function Dashboard() {
           </div>
           <div className="mt-1 text-xs text-slate-500">
             Based on {(summary?.unitsProduced || 0).toLocaleString()} {summary?.productionUnit || 'units'}
+            {summary?.productionSource && summary.productionSource !== 'reported' && (
+              <span className="ml-1 text-amber-700 font-medium">
+                {summary.productionSource === 'capacity_assumed'
+                  ? '· based on rated capacity (assumed)'
+                  : '· no production figure'}
+              </span>
+            )}
           </div>
         </div>
 

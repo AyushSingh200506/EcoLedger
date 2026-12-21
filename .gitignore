@@ -1,24 +1,33 @@
 # Dependencies
 node_modules/
-frontend/node_modules/
-backend/node_modules/
+**/node_modules/
 python-services/.venv/
-python-services/__pycache__/
-**/__pycache__/
-*.pyc
+.venv/
 
-# Environment
+# Environment & persistent local dev secrets
 .env
+*.env.local
 backend/.env
 frontend/.env
 python-services/.env
+backend/.dev-secrets.json
+.dev-secrets.json
 
-# Uploads, local db & generated reports
+# Uploads, local JSON database & generated reports
 backend/data/
+backend/data/*
 backend/uploads/*
 !backend/uploads/.gitkeep
 backend/generated_reports/*
 !backend/generated_reports/.gitkeep
+
+# Python caches
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyc
+.pytest_cache/
+**/.pytest_cache/
 
 # Build outputs
 frontend/dist/
@@ -29,6 +38,5 @@ build/
 *.log
 npm-debug.log*
 
-# IDE & caches
+# IDE
 .idea/
-.pytest_cache/

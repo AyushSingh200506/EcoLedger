@@ -1,0 +1,12 @@
+{
+  "watch": ["src"],
+  "ext": "js,json",
+  "ignore": [
+    "data/**",
+    "uploads/**",
+    "generated_reports/**",
+    "tests/**",
+    "node_modules/**",
+    ".dev-secrets.json"
+  ]
+}

@@ -9,7 +9,8 @@ const Document = require('../models/Document');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
 const { runCalculations } = require('../services/calculationService');
-const { callOcrProcess } = require('../services/pythonClient');
+const { callOcrProcess, PythonServiceUnavailableError } = require('../services/pythonClient');
+const { parsePeriodParam } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
@@ -19,11 +20,20 @@ if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
+const ALLOWED_UPLOAD_TYPES = {
+  '.pdf': ['application/pdf'],
+  '.png': ['image/png'],
+  '.jpg': ['image/jpeg', 'image/pjpeg'],
+  '.jpeg': ['image/jpeg', 'image/pjpeg'],
+  '.csv': ['text/csv', 'application/csv', 'application/vnd.ms-excel'],
+};
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
   filename: (req, file, cb) => {
-    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}-${safeName}`);
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = Object.prototype.hasOwnProperty.call(ALLOWED_UPLOAD_TYPES, ext) ? ext : '';
+    cb(null, `${crypto.randomBytes(16).toString('hex')}${safeExt}`);
   },
 });
 
@@ -31,18 +41,15 @@ const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB limit
   fileFilter: (req, file, cb) => {
-    const allowed = [
-      'application/pdf',
-      'image/png',
-      'image/jpeg',
-      'image/webp',
-      'text/plain',
-      'text/csv',
-    ];
-    if (allowed.includes(file.mimetype) || /\.(pdf|png|jpe?g|webp|txt|csv)$/i.test(file.originalname)) {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = String(file.mimetype || '').toLowerCase();
+    const allowedMimes = ALLOWED_UPLOAD_TYPES[ext];
+    if (allowedMimes && allowedMimes.includes(mime)) {
       cb(null, true);
     } else {
-      cb(new Error('Unsupported file type. Upload PDF, PNG, JPG, WEBP, TXT, or CSV.'));
+      const err = new Error('Unsupported file type. Upload PDF, PNG, JPG, JPEG, or CSV with matching MIME type.');
+      err.status = 400;
+      cb(err);
     }
   },
 });
@@ -143,8 +150,11 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
       res.json(doc);
     } catch (err) {
       doc.processingStatus = 'failed';
-      doc.errorMessage = err.response?.data?.detail || err.message;
+      doc.errorMessage = err.message;
       await doc.save();
+      if (err instanceof PythonServiceUnavailableError || err.status === 503) {
+        return res.status(503).json({ error: err.message });
+      }
       res.status(502).json({ error: 'Document extraction service failed', detail: doc.errorMessage, document: doc });
     }
   } catch (err) {
@@ -194,7 +204,8 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       return res.status(400).json({ error: 'Valid non-negative quantity is required' });
     }
 
-    const period = reportingPeriodKey || doc.extractedData?.billingMonth || new Date().toISOString().slice(0, 7);
+    const rawPeriod = reportingPeriodKey || doc.extractedData?.billingMonth || new Date().toISOString().slice(0, 7);
+    const period = parsePeriodParam(rawPeriod, { required: true, fieldName: 'reportingPeriodKey' });
 
     const activity = await Activity.create({
       organizationId: req.organizationId,
@@ -238,6 +249,7 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       organizationId: req.organizationId,
       period,
       recalculate: false,
+      markPendingOnOutage: true,
     });
 
     await logAudit({
@@ -251,6 +263,9 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
 
     res.json({ document: doc, activity, summary });
   } catch (err) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
+      return res.status(400).json({ error: err.message });
+    }
     next(err);
   }
 });

@@ -6,14 +6,17 @@
     "subType": "grid",
     "name": "Indian National Grid Electricity",
     "region": "India",
-    "value": 0.716,
+    "value": 0.675,
     "unit": "kgCO2e/kWh",
     "expectedActivityUnit": "kWh",
     "scope": 2,
     "dataQuality": "activity_based",
+    "sourceStatus": "verified",
+    "verificationStatus": "verified",
     "source": {
-      "name": "CEA CO2 Baseline Database (Illustrative 2026 Reference)",
-      "url": "https://cea.nic.in"
+      "name": "CEA CO2 Baseline Database v22.0, FY 2025-26, weighted average",
+      "url": "https://cea.nic.in/api/cdm-report-version/view-pdf/en/82",
+      "reference": "Table S (p. 1) & Appendix C Table B (p. 28); weighted average incl. RES & cross-border transfers (not combined margin)"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -28,14 +31,17 @@
     "subType": "diesel",
     "name": "Diesel (Generator & Stationary Combustion)",
     "region": "India",
-    "value": 2.68,
+    "value": 2.66155,
     "unit": "kgCO2e/litre",
     "expectedActivityUnit": "litre",
     "scope": 1,
     "dataQuality": "activity_based",
+    "sourceStatus": "verified",
+    "verificationStatus": "verified",
     "source": {
-      "name": "IPCC / UK DEFRA Conversion Factors (Reference)",
-      "url": "https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting"
+      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Diesel (100% mineral diesel)",
+      "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), ID 1_101_1012_8_1"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -50,14 +56,17 @@
     "subType": "petrol",
     "name": "Petrol / Motor Gasoline (Company Vehicles)",
     "region": "India",
-    "value": 2.31,
+    "value": 2.35372,
     "unit": "kgCO2e/litre",
     "expectedActivityUnit": "litre",
     "scope": 1,
     "dataQuality": "activity_based",
+    "sourceStatus": "verified",
+    "verificationStatus": "verified",
     "source": {
-      "name": "IPCC / UK DEFRA Conversion Factors (Reference)",
-      "url": "https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting"
+      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Petrol (100% mineral petrol)",
+      "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), ID 1_101_1018_8_1"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -76,7 +85,9 @@
     "unit": "kgCO2e/kg",
     "expectedActivityUnit": "kg",
     "scope": 1,
-    "dataQuality": "activity_based",
+    "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "IPCC Guidelines for National GHG Inventories (Reference)",
       "url": "https://www.ipcc-nggip.iges.or.jp/"
@@ -98,7 +109,9 @@
     "unit": "kgCO2e/m3",
     "expectedActivityUnit": "m3",
     "scope": 1,
-    "dataQuality": "activity_based",
+    "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "IPCC / DEFRA Reference",
       "url": "https://www.ipcc-nggip.iges.or.jp/"
@@ -121,6 +134,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "World Steel Association / GHG Protocol Cat 1 (Reference)",
       "url": "https://worldsteel.org"
@@ -143,6 +158,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "World Steel Association / GHG Protocol Cat 1 (Reference)",
       "url": "https://worldsteel.org"
@@ -165,6 +182,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "DEFRA / EcoInvent Industry Average (Reference)",
       "url": "https://ghgprotocol.org"
@@ -187,6 +206,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "UK DEFRA Material Use Factors (Reference)",
       "url": "https://ghgprotocol.org"
@@ -209,6 +230,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "International Aluminium Institute (Reference)",
       "url": "https://international-aluminium.org"
@@ -231,6 +254,8 @@
     "expectedActivityUnit": "kg",
     "scope": 3,
     "dataQuality": "estimated",
+    "sourceStatus": "TODO_VERIFY",
+    "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "International Copper Association (Reference)",
       "url": "https://copperalliance.org"

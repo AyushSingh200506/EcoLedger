@@ -1,18 +1,44 @@
 """Unit and integration tests for EcoLedger Python calculation, extraction, and optimization engines."""
 
+import asyncio
+import json
+import random
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.carbon.aggregator import aggregate_emissions
-from app.carbon.calculator import ActivityInput, EmissionFactorInput, calculate_single_activity
-from app.extraction.structurer import deterministic_parse_invoice
+from app.carbon.calculator import (
+    ActivityInput,
+    EmissionFactorInput,
+    calculate_single_activity,
+    select_emission_factor,
+)
+from app.extraction.structurer import (
+    _call_gemini,
+    deterministic_parse_invoice,
+    structure_invoice,
+)
+from app.recommendations.defaults import ILLUSTRATIVE_DEFAULTS, RecommendationFactors
+from app.recommendations.measures import (
+    MeasureDefinition,
+    load_measure_library,
+    validate_measure_entries,
+)
 from app.recommendations.optimizer import (
     OptimizableAction,
     WhatIfInput,
+    build_pareto_frontier,
+    optimize_portfolio,
     optimize_within_budget,
     simulate_what_if,
 )
-from app.recommendations.rules import generate_candidates
+from app.recommendations.rules import generate_candidates, generate_candidates_with_meta
 from app.recommendations.scoring import score_recommendations
+from app.recommendations.uncertainty import (
+    RangeTriple,
+    UNCERTAINTY_DISCLOSURE,
+    simulate_measure_uncertainty,
+)
 
 
 SAMPLE_FACTORS = [
@@ -184,3 +210,733 @@ def test_what_if_simulator():
     )
     assert out.projectedTotalKg < out.baselineTotalKg
     assert out.monthlyCostSavingsInr > 0
+    assert out.usedDefaults is True
+    assert "gridKgPerKwh" in out.defaultsUsed
+
+
+def test_changing_factors_changes_recommendations_and_what_if():
+    base_factors = RecommendationFactors(
+        gridKgPerKwh=0.675,
+        dieselKgPerLitre=2.66155,
+        steelVirginKgPerKg=1.85,
+        steelRecycledKgPerKg=0.65,
+        plasticKgPerKg=3.10,
+    )
+    high_factors = RecommendationFactors(
+        gridKgPerKwh=0.95,
+        dieselKgPerLitre=3.0,
+        steelVirginKgPerKg=2.20,
+        steelRecycledKgPerKg=0.65,
+        plasticKgPerKg=3.50,
+    )
+
+    cands_base, used_def_base, defs_base = generate_candidates_with_meta(
+        monthly_electricity_kwh=5000,
+        monthly_electricity_cost_inr=42000,
+        monthly_diesel_litres=500,
+        monthly_diesel_cost_inr=45000,
+        monthly_steel_kg=2000,
+        monthly_plastic_kg=500,
+        total_monthly_emissions_kg=10000,
+        units_produced_monthly=5000,
+        factors=base_factors,
+    )
+    assert used_def_base is False
+    assert defs_base == []
+
+    cands_high, used_def_high, _ = generate_candidates_with_meta(
+        monthly_electricity_kwh=5000,
+        monthly_electricity_cost_inr=42000,
+        monthly_diesel_litres=500,
+        monthly_diesel_cost_inr=45000,
+        monthly_steel_kg=2000,
+        monthly_plastic_kg=500,
+        total_monthly_emissions_kg=10000,
+        units_produced_monthly=5000,
+        factors=high_factors,
+    )
+    assert used_def_high is False
+
+    base_by_code = {c.code: c for c in cands_base}
+    high_by_code = {c.code: c for c in cands_high}
+    assert high_by_code["LED_RETROFIT"].annualEmissionReduction > base_by_code["LED_RETROFIT"].annualEmissionReduction
+    assert high_by_code["DIESEL_GEN_REDUCTION"].annualEmissionReduction > base_by_code["DIESEL_GEN_REDUCTION"].annualEmissionReduction
+    assert high_by_code["RECYCLED_STEEL_SOURCING"].annualEmissionReduction > base_by_code["RECYCLED_STEEL_SOURCING"].annualEmissionReduction
+    assert "1.85 - 0.65 = 1.20" in base_by_code["RECYCLED_STEEL_SOURCING"].description
+    assert "2.20 - 0.65 = 1.55" in high_by_code["RECYCLED_STEEL_SOURCING"].description
+
+    # Omitting factors falls back to ILLUSTRATIVE_DEFAULTS and flags usedDefaults
+    cands_default, used_def_default, defs_default = generate_candidates_with_meta(
+        monthly_electricity_kwh=5000,
+        monthly_electricity_cost_inr=42000,
+        monthly_diesel_litres=500,
+        monthly_diesel_cost_inr=45000,
+        monthly_steel_kg=2000,
+        monthly_plastic_kg=500,
+        total_monthly_emissions_kg=10000,
+        units_produced_monthly=5000,
+    )
+    assert len(score_recommendations(cands_default)) >= 5
+    assert used_def_default is True
+    assert set(defs_default) == set(ILLUSTRATIVE_DEFAULTS.keys())
+
+    # Simulate what-if responds to factor changes and clears usedDefaults when provided
+    sim_low = simulate_what_if(
+        WhatIfInput(
+            baselineScope1Kg=1340,
+            baselineScope2Kg=3580,
+            baselineScope3Kg=5250,
+            solarGenerationKwh=1000,
+            materialSubstitutionPct=30,
+            factors=base_factors,
+        )
+    )
+    sim_high = simulate_what_if(
+        WhatIfInput(
+            baselineScope1Kg=1340,
+            baselineScope2Kg=3580,
+            baselineScope3Kg=5250,
+            solarGenerationKwh=1000,
+            materialSubstitutionPct=30,
+            factors=high_factors,
+        )
+    )
+    assert sim_low.usedDefaults is False
+    assert sim_low.defaultsUsed == []
+    assert sim_high.projectedTotalKg < sim_low.projectedTotalKg
+
+
+def test_period_validity_selection_and_fallback():
+    factors = [
+        EmissionFactorInput(
+            factorId="f2025",
+            code="IN_GRID",
+            activityType="electricity",
+            subType="grid",
+            name="Indian Grid 2025",
+            region="India",
+            value=0.710,
+            unit="kgCO2e/kWh",
+            expectedActivityUnit="kWh",
+            scope=2,
+            dataQuality="activity_based",
+            validFrom="2025-01-01T00:00:00Z",
+            validTo="2025-12-31T23:59:59Z",
+            reportingYear=2025,
+            version=1,
+        ),
+        EmissionFactorInput(
+            factorId="f2026",
+            code="IN_GRID",
+            activityType="electricity",
+            subType="grid",
+            name="Indian Grid 2026",
+            region="India",
+            value=0.675,
+            unit="kgCO2e/kWh",
+            expectedActivityUnit="kWh",
+            scope=2,
+            dataQuality="activity_based",
+            validFrom="2026-01-01T00:00:00Z",
+            validTo="2026-12-31T23:59:59Z",
+            reportingYear=2026,
+            version=2,
+        ),
+    ]
+
+    act_2025 = ActivityInput(activityId="a25", activityType="electricity", subType="grid", quantity=1000, unit="kWh", reportingPeriod="2025-06")
+    res_2025 = calculate_single_activity(act_2025, factors)
+    assert res_2025.emissionFactor["version"] == 1
+    assert res_2025.emissionsValue == pytest.approx(710.0)
+    assert res_2025.dataQuality == "activity_based"
+    assert res_2025.warning is None
+
+    act_2026 = ActivityInput(activityId="a26", activityType="electricity", subType="grid", quantity=1000, unit="kWh", reportingPeriod="2026-11")
+    res_2026 = calculate_single_activity(act_2026, factors)
+    assert res_2026.emissionFactor["version"] == 2
+    assert res_2026.emissionsValue == pytest.approx(675.0)
+    assert res_2026.dataQuality == "activity_based"
+    assert res_2026.warning is None
+
+    # 2027-02 is not covered by either -> uses nearest earlier (2026 v2), marks estimated + warning
+    act_2027 = ActivityInput(activityId="a27", activityType="electricity", subType="grid", quantity=1000, unit="kWh", reportingPeriod="2027-02")
+    res_2027 = calculate_single_activity(act_2027, factors)
+    assert res_2027.emissionFactor["version"] == 2
+    assert res_2027.emissionsValue == pytest.approx(675.0)
+    assert res_2027.dataQuality == "estimated"
+    assert res_2027.warning == "factor year mismatch"
+
+
+def _independent_bruteforce(actions, budget, mode, max_payback_months, discount_rate=0.10, horizon_years=7):
+    annuity = (1.0 - (1.0 + discount_rate) ** (-horizon_years)) / discount_rate
+    best_obj = None
+    best_subset = []
+    n = len(actions)
+    for mask in range(1 << n):
+        subset = [actions[i] for i in range(n) if mask & (1 << i)]
+        ids = {a.id for a in subset}
+        if any(ex in ids for a in subset for ex in a.excludes):
+            continue
+        capex = sum(a.estimatedInvestment for a in subset)
+        if capex > budget + 1e-9:
+            continue
+        savings = sum(a.annualCostSavings for a in subset)
+        if max_payback_months is not None and capex > 0:
+            if savings <= 0 or (capex / savings) * 12.0 > max_payback_months + 1e-9:
+                continue
+        co2 = sum(a.annualEmissionReduction for a in subset)
+        npv = savings * annuity - capex
+        key = (round(npv, 7), round(co2, 7), -capex) if mode == "max_npv" else (round(co2, 7), round(npv, 7), -capex)
+        if best_obj is None or key > best_obj:
+            best_obj = key
+            best_subset = subset
+    return best_subset
+
+
+def test_portfolio_a_vs_bc_payback_and_assumptions():
+    actions = [
+        OptimizableAction(id="A", title="Action A", estimatedInvestment=90000, annualEmissionReduction=2000, annualCostSavings=500),
+        OptimizableAction(id="B", title="Action B", estimatedInvestment=45000, annualEmissionReduction=900, annualCostSavings=60000),
+        OptimizableAction(id="C", title="Action C", estimatedInvestment=45000, annualEmissionReduction=900, annualCostSavings=60000),
+    ]
+
+    res_co2_uncapped = optimize_portfolio(actions, budget=90000, mode="max_co2", max_payback_months=None)
+    assert res_co2_uncapped.exact is True
+    assert res_co2_uncapped.selectedIds == ["A"]
+    assert res_co2_uncapped.totalAnnualEmissionReductionKg == pytest.approx(2000.0)
+
+    res_npv = optimize_portfolio(actions, budget=90000, mode="max_npv", max_payback_months=None)
+    assert res_npv.exact is True
+    assert set(res_npv.selectedIds) == {"B", "C"}
+    assert res_npv.totalAnnualCostSavingsInr == pytest.approx(120000.0)
+    assert res_npv.npv > 0
+
+    # Default max_payback_months=48 rejects A (2,160 months payback) and returns assumptions
+    res_co2_capped = optimize_portfolio(actions, budget=90000)
+    assert set(res_co2_capped.selectedIds) == {"B", "C"}
+    assert res_co2_capped.portfolioPaybackMonths == pytest.approx(9.0)
+    assert res_co2_capped.assumptions.maxPaybackMonths == 48.0
+    assert res_co2_capped.assumptions.discountRate == 0.10
+    assert res_co2_capped.assumptions.horizonYears == 7
+    assert res_co2_capped.assumptions.isDefaultAssumptions is True
+    assert res_co2_capped.costPerTonneCo2 == pytest.approx(90000.0 / (1800.0 * 7 / 1000.0), rel=1e-3)
+
+
+def test_portfolio_parity_with_bruteforce_300_random_cases():
+    rng = random.Random(42)
+    for _ in range(300):
+        n = rng.randint(2, 8)
+        actions = []
+        for i in range(n):
+            actions.append(
+                OptimizableAction(
+                    id=f"act_{i}",
+                    title=f"Action {i}",
+                    estimatedInvestment=float(rng.randint(5123, 85432)),
+                    annualEmissionReduction=float(rng.randint(100, 5000)),
+                    annualCostSavings=float(rng.randint(500, 45000)),
+                )
+            )
+        budget = float(rng.randint(20000, 220000))
+        pb_cap = rng.choice([None, 24.0, 48.0, 72.0])
+
+        for mode in ("max_co2", "max_npv"):
+            res = optimize_portfolio(actions, budget=budget, mode=mode, max_payback_months=pb_cap)
+            bf = _independent_bruteforce(actions, budget=budget, mode=mode, max_payback_months=pb_cap)
+
+            assert res.exact is True
+            assert res.totalInvestment <= budget + 1e-6
+            if pb_cap is not None and res.totalInvestment > 0:
+                assert res.portfolioPaybackMonths is not None
+                assert res.portfolioPaybackMonths <= pb_cap + 1e-6
+
+            bf_co2 = sum(a.annualEmissionReduction for a in bf)
+            bf_sav = sum(a.annualCostSavings for a in bf)
+            bf_cap = sum(a.estimatedInvestment for a in bf)
+            annuity = (1.0 - (1.0 + 0.10) ** (-7)) / 0.10
+            bf_npv = bf_sav * annuity - bf_cap
+
+            if mode == "max_co2":
+                assert res.totalAnnualEmissionReductionKg == pytest.approx(bf_co2, abs=1e-2)
+            else:
+                assert res.npv == pytest.approx(bf_npv, abs=1.0)
+
+
+def test_group_overlap_exclusions_frontier_and_dp_fallback():
+    # Multiplicative overlap: 0.20 + 0.30 on 10,000 baseline -> 1 - (0.8 * 0.7) = 0.44 -> 4,400 kg
+    grouped_actions = [
+        OptimizableAction(
+            id="g1",
+            title="Load measure 1",
+            estimatedInvestment=20000,
+            annualEmissionReduction=2000,
+            annualCostSavings=15000,
+            group="electricity_load",
+            reductionFraction=0.20,
+        ),
+        OptimizableAction(
+            id="g2",
+            title="Load measure 2",
+            estimatedInvestment=25000,
+            annualEmissionReduction=3000,
+            annualCostSavings=20000,
+            group="electricity_load",
+            reductionFraction=0.30,
+        ),
+        OptimizableAction(
+            id="g3",
+            title="Exclusive alt",
+            estimatedInvestment=15000,
+            annualEmissionReduction=900,
+            annualCostSavings=12000,
+            excludes=["g1"],
+        ),
+    ]
+
+    res = optimize_portfolio(grouped_actions, budget=45000, mode="max_co2", max_payback_months=48)
+    assert set(res.selectedIds) == {"g1", "g2"}
+    assert res.totalAnnualEmissionReductionKg == pytest.approx(4400.0)
+    contrib_by_id = {c.id: c for c in res.selectedActions}
+    # Removing g1 leaves g2 (3000), so marginal of g1 = 4400 - 3000 = 1400
+    assert contrib_by_id["g1"].marginalCo2Kg == pytest.approx(1400.0)
+    assert contrib_by_id["g2"].marginalCo2Kg == pytest.approx(2400.0)
+
+    # Mutual exclusion prevents g1 and g3 from being selected together even with ample budget
+    excl_res = optimize_portfolio([grouped_actions[0], grouped_actions[2]], budget=100000, mode="max_co2", max_payback_months=48)
+    assert excl_res.selectedIds == ["g1"]
+
+    # Frontier is non-decreasing in CO2 and <= 30 points
+    frontier = build_pareto_frontier(grouped_actions, max_payback_months=48)
+    assert frontier.exact is True
+    assert 1 <= len(frontier.points) <= 30
+    for idx in range(1, len(frontier.points)):
+        assert frontier.points[idx].capex >= frontier.points[idx - 1].capex
+        assert frontier.points[idx].co2Kg >= frontier.points[idx - 1].co2Kg
+
+    # Above 16 actions triggers approximate DP with exact=False
+    many = [
+        OptimizableAction(
+            id=f"m_{i}",
+            title=f"Measure {i}",
+            estimatedInvestment=10000 + i * 500,
+            annualEmissionReduction=500 + i * 40,
+            annualCostSavings=6000 + i * 300,
+        )
+        for i in range(18)
+    ]
+    dp_res = optimize_portfolio(many, budget=75000, mode="max_co2", max_payback_months=48)
+    assert dp_res.exact is False
+    assert dp_res.totalInvestment <= 75000.0
+
+
+def test_what_if_scope3_steel_only_solar_kwh_and_assumptions():
+    # 1. With no steel, Scope 3 substitution produces 0 cut and emits warning
+    no_steel = simulate_what_if(
+        WhatIfInput(
+            baselineScope1Kg=0,
+            baselineScope2Kg=0,
+            baselineScope3Kg=10000,
+            monthlySteelKg=0,
+            monthlyMaterialCostInr=100000,
+            materialSubstitutionPct=100,
+        )
+    )
+    assert no_steel.projectedScope3Kg == pytest.approx(10000.0)
+    assert "no steel purchases in this period" in no_steel.warnings
+    assert no_steel.assumptions["materialCostSavingsFraction"] == pytest.approx(0.04)
+    assert no_steel.assumptions["materialCostSavingsLabel"] == "ASSUMPTION"
+
+    # 2. With 1,000 kg steel and 50% substitution -> 1000 * 0.5 * (1.85 - 0.65) = 600 kg reduction
+    with_steel = simulate_what_if(
+        WhatIfInput(
+            baselineScope1Kg=0,
+            baselineScope2Kg=3375,
+            baselineScope3Kg=10000,
+            monthlyElectricityKwh=5000,
+            monthlySteelKg=1000,
+            monthlyMaterialCostInr=100000,
+            electricityReductionPct=20,
+            solarGenerationKwh=2000,
+            materialSubstitutionPct=50,
+            materialCostSavingsFraction=0.10,
+            factors=RecommendationFactors(
+                gridKgPerKwh=0.675,
+                steelVirginKgPerKg=1.85,
+                steelRecycledKgPerKg=0.65,
+            ),
+        )
+    )
+    assert with_steel.projectedScope3Kg == pytest.approx(9400.0)
+    assert with_steel.warnings == []
+    # Scope 2: (1000 efficiency + 2000 solar) * 0.675 = 2025 saved -> 3375 - 2025 = 1350
+    assert with_steel.projectedScope2Kg == pytest.approx(1350.0)
+    assert with_steel.assumptions["materialCostSavingsFraction"] == pytest.approx(0.10)
+    assert with_steel.assumptions["materialCostSavingsLabel"] == "CUSTOM"
+
+    # 3. Solar exceeding remaining load is capped at remaining load
+    capped_solar = simulate_what_if(
+        WhatIfInput(
+            baselineScope1Kg=0,
+            baselineScope2Kg=3375,
+            baselineScope3Kg=0,
+            monthlyElectricityKwh=5000,
+            electricityReductionPct=20,
+            solarGenerationKwh=6000,
+            factors=RecommendationFactors(gridKgPerKwh=0.675),
+        )
+    )
+    assert capped_solar.projectedScope2Kg == pytest.approx(0.0)
+
+
+def test_preventive_maintenance_no_floor_and_steel_savings_param():
+    # Zero electricity & diesel -> preventive maintenance does NOT trigger
+    zero_cands = generate_candidates(
+        monthly_electricity_kwh=0,
+        monthly_electricity_cost_inr=0,
+        monthly_diesel_litres=0,
+        monthly_diesel_cost_inr=0,
+        monthly_steel_kg=1000,
+        monthly_plastic_kg=0,
+        total_monthly_emissions_kg=1850,
+        units_produced_monthly=1000,
+    )
+    assert not any(c.code == "PREVENTIVE_MAINTENANCE" for c in zero_cands)
+
+    # 200 kWh/mo (2,400 kWh/yr) -> 5% = 120 kWh/yr (no 1,800 kWh floor!)
+    small_cands = generate_candidates(
+        monthly_electricity_kwh=200,
+        monthly_electricity_cost_inr=1680,
+        monthly_diesel_litres=0,
+        monthly_diesel_cost_inr=0,
+        monthly_steel_kg=1000,
+        monthly_plastic_kg=0,
+        total_monthly_emissions_kg=1985,
+        units_produced_monthly=1000,
+        factors=RecommendationFactors(gridKgPerKwh=0.675, steelVirginKgPerKg=1.85, steelRecycledKgPerKg=0.65),
+        steel_savings_per_kg_inr=5.0,
+    )
+    pm = next(c for c in small_cands if c.code == "PREVENTIVE_MAINTENANCE")
+    assert pm.annualEmissionReduction == pytest.approx(120.0 * 0.675)
+
+    steel_rec = next(c for c in small_cands if c.code == "RECYCLED_STEEL_SOURCING")
+    # 1000*12*0.40 = 4800 kg switched * Rs 5.0/kg = 24,000
+    assert steel_rec.annualCostSavings == pytest.approx(24000.0)
+
+
+def test_strict_factor_matching_requires_subtype_for_fuel_and_material():
+    fuel_no_sub = ActivityInput(
+        activityId="f_nosub",
+        activityType="fuel",
+        quantity=100,
+        unit="litre",
+        reportingPeriod="2026-11",
+    )
+    assert select_emission_factor(fuel_no_sub, SAMPLE_FACTORS) is None
+    res_fuel = calculate_single_activity(fuel_no_sub, SAMPLE_FACTORS)
+    assert res_fuel.status == "incomplete_missing_factor"
+    assert res_fuel.errorMessage == "sub-type required"
+
+    mat_no_sub = ActivityInput(
+        activityId="m_nosub",
+        activityType="purchased_material",
+        quantity=100,
+        unit="kg",
+        reportingPeriod="2026-11",
+    )
+    assert select_emission_factor(mat_no_sub, SAMPLE_FACTORS) is None
+    res_mat = calculate_single_activity(mat_no_sub, SAMPLE_FACTORS)
+    assert res_mat.status == "incomplete_missing_factor"
+    assert res_mat.errorMessage == "sub-type required"
+
+    # Electricity still defaults to 'grid'
+    elec_no_sub = ActivityInput(
+        activityId="e_nosub",
+        activityType="electricity",
+        quantity=100,
+        unit="kWh",
+        reportingPeriod="2026-11",
+    )
+    assert calculate_single_activity(elec_no_sub, SAMPLE_FACTORS).status == "calculated"
+
+
+def test_invoice_parser_amounts_meter_readings_and_unknown_docs():
+    # Total Amount Payable + Indian digit grouping + /-
+    bill = """
+    HPSEB INDUSTRIAL ELECTRICITY BILL
+    Bill Date: 2026-11-30
+    Units Consumed: 5200 kWh
+    Total Amount Payable: Rs. 43,680
+    """
+    parsed = deterministic_parse_invoice(bill)
+    assert parsed.amount == pytest.approx(43680.0)
+    assert parsed.quantity == pytest.approx(5200.0)
+
+    bill_lakh = "Net Amount: Rs. 1,23,456/-\nSteel Sheets\nQuantity: 100 kg"
+    assert deterministic_parse_invoice(bill_lakh).amount == pytest.approx(123456.0)
+
+    bill_amt = "Bill Amount: INR 98,765.50/-\nDiesel\nQuantity: 100 Litres"
+    assert deterministic_parse_invoice(bill_amt).amount == pytest.approx(98765.5)
+
+    # Meter reading mix-up fix: no "Units Consumed", only Previous & Current readings
+    meter_only = """
+    HPSEB Electricity Bill
+    Meter Reading Previous: 142,100 kWh
+    Meter Reading Current: 147,300 kWh
+    Total Amount Payable: Rs. 43,680
+    """
+    parsed_meter = deterministic_parse_invoice(meter_only)
+    assert parsed_meter.quantity == pytest.approx(5200.0)
+    assert parsed_meter.unit == "kWh"
+    assert parsed_meter.confidence < parsed.confidence
+    assert any("Current minus Previous" in w for w in parsed_meter.warnings)
+
+    # Unknown document does NOT default to steel
+    unknown = deterministic_parse_invoice("Office stationery receipt for pens and folders\nAmount: Rs. 500")
+    assert unknown.documentType == "other"
+    assert unknown.materialType is None
+    assert unknown.subType is None
+    assert unknown.quantity is None
+    assert unknown.confidence <= 0.3
+    assert "Could not identify the document type; choose it manually" in unknown.warnings
+
+
+def test_gemini_uses_header_and_validates_llm_output(monkeypatch):
+    captured = {}
+
+    async def fake_post_invalid(self, url, headers=None, json=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": '{"documentType":"fuel_invoice","activityType":"fuel","category":"stationary_combustion","subType":"diesel","quantity":100,"unit":"gallons","confidence":0.95}'
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        return resp
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test_secret_key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with patch("httpx.AsyncClient.post", new=fake_post_invalid):
+        res = asyncio.run(
+            structure_invoice("HPCL Diesel Invoice\nQuantity: 200 Litres\nTotal Amount: Rs. 18,000")
+        )
+
+    assert "?key=" not in captured["url"]
+    assert captured["headers"]["x-goog-api-key"] == "test_secret_key"
+    # Invalid unit 'gallons' from LLM triggered fallback to deterministic parser
+    assert res.extractionMethod == "deterministic_parser"
+    assert res.unit == "litre"
+    assert res.quantity == pytest.approx(200.0)
+
+
+def test_measure_library_validation_and_assumptions_status():
+    lib = load_measure_library()
+    assert len(lib) == 7
+
+    # Rejects entry with neither source nor TODO_VERIFY
+    bad_empty = {
+        "id": "BAD_1",
+        "name": "Bad measure",
+        "category": "energy_efficiency",
+        "scope": 2,
+        "feasibilityScore": 80,
+        "trigger": {"metric": "monthly_electricity_kwh", "minThreshold": 100},
+        "capex": {"low": 1000, "likely": 2000, "high": 3000, "source": ""},
+        "annualSavingFraction": {"low": 0.05, "likely": 0.1, "high": 0.15, "source": "TODO_VERIFY"},
+        "emissionReductionFraction": {"low": 0.05, "likely": 0.1, "high": 0.15, "source": "TODO_VERIFY"},
+    }
+    with pytest.raises(Exception):
+        validate_measure_entries([bad_empty])
+
+    bad_missing_key = {**bad_empty, "capex": {"low": 1000, "likely": 2000, "high": 3000}}
+    with pytest.raises(Exception):
+        validate_measure_entries([bad_missing_key])
+
+    # Partly unverified vs all-sourced assumptionsStatus
+    sourced_entry = {
+        "id": "LED_RETROFIT",
+        "name": "LED Test",
+        "category": "energy_efficiency",
+        "scope": 2,
+        "group": "electricity_load",
+        "feasibilityScore": 95,
+        "trigger": {"metric": "monthly_electricity_kwh", "minThreshold": 100},
+        "capex": {
+            "low": 6,
+            "likely": 8,
+            "high": 11,
+            "basis": "inr_per_monthly_kwh",
+            "minInr": 35000,
+            "roundTo": 100,
+            "source": {"name": "BEE Case Study", "url": "https://beeindia.gov.in", "year": 2025},
+        },
+        "annualSavingFraction": {"low": 0.05, "likely": 0.075, "high": 0.11, "source": "TODO_VERIFY"},
+        "emissionReductionFraction": {
+            "low": 0.05,
+            "likely": 0.075,
+            "high": 0.11,
+            "source": {"name": "BEE Case Study", "url": "https://beeindia.gov.in", "year": 2025},
+        },
+    }
+    partly = validate_measure_entries([sourced_entry])
+    cands_partly = generate_candidates(
+        monthly_electricity_kwh=2000,
+        monthly_electricity_cost_inr=16000,
+        monthly_diesel_litres=0,
+        monthly_diesel_cost_inr=0,
+        monthly_steel_kg=0,
+        monthly_plastic_kg=0,
+        total_monthly_emissions_kg=1350,
+        units_produced_monthly=2000,
+        measures=partly,
+    )
+    assert cands_partly[0].assumptionsStatus == "partly_unverified"
+    assert all(d.sourceDisplay.strip() != "" for d in cands_partly[0].assumptionDetails)
+
+    all_sourced_entry = {
+        **sourced_entry,
+        "annualSavingFraction": {
+            "low": 0.05,
+            "likely": 0.075,
+            "high": 0.11,
+            "source": {"name": "BEE Case Study", "url": "https://beeindia.gov.in", "year": 2025},
+        },
+    }
+    cands_sourced = generate_candidates(
+        monthly_electricity_kwh=2000,
+        monthly_electricity_cost_inr=16000,
+        monthly_diesel_litres=0,
+        monthly_diesel_cost_inr=0,
+        monthly_steel_kg=0,
+        monthly_plastic_kg=0,
+        total_monthly_emissions_kg=1350,
+        units_produced_monthly=2000,
+        measures=validate_measure_entries([all_sourced_entry]),
+    )
+    assert cands_sourced[0].assumptionsStatus == "sourced"
+
+
+def test_monte_carlo_determinism_percentiles_never_payback_and_portfolio_uncertainty():
+    c = RangeTriple(low=40000, likely=50000, high=70000)
+    s = RangeTriple(low=15000, likely=25000, high=35000)
+    e = RangeTriple(low=1200, likely=2000, high=2800)
+
+    mc1 = simulate_measure_uncertainty(c, s, e, payback_cap_months=48.0)
+    mc2 = simulate_measure_uncertainty(c, s, e, payback_cap_months=48.0)
+    assert mc1.draws == 2000
+    assert mc1.model_dump() == mc2.model_dump()
+
+    for metric in (mc1.ranges.capex, mc1.ranges.annualSaving, mc1.ranges.annualCo2):
+        assert metric.p10 <= metric.p50 <= metric.p90
+
+    pb = mc1.ranges.paybackMonths
+    assert isinstance(pb.p10, float) and isinstance(pb.p50, float) and isinstance(pb.p90, float)
+    assert pb.p10 <= pb.p50 <= pb.p90
+    assert 0.0 <= mc1.probabilityPaybackUnderCap <= 1.0
+
+    # Zero/negative savings draws yield 'never' payback and reduce probabilityPaybackUnderCap
+    neg_saving = RangeTriple(low=-5000, likely=0, high=10000)
+    mc_never = simulate_measure_uncertainty(c, neg_saving, e, payback_cap_months=48.0)
+    assert mc_never.ranges.paybackMonths.p90 == "never"
+    assert mc_never.probabilityPaybackUnderCap < 0.5
+
+    # Portfolio optimizer keeps point estimates and attaches portfolio Monte Carlo + disclosure
+    cands = generate_candidates(
+        monthly_electricity_kwh=5000,
+        monthly_electricity_cost_inr=42000,
+        monthly_diesel_litres=500,
+        monthly_diesel_cost_inr=45000,
+        monthly_steel_kg=2000,
+        monthly_plastic_kg=500,
+        total_monthly_emissions_kg=10000,
+        units_produced_monthly=5000,
+    )
+    actions = [
+        OptimizableAction(
+            id=cand.code,
+            title=cand.title,
+            estimatedInvestment=cand.estimatedInvestment,
+            annualEmissionReduction=cand.annualEmissionReduction,
+            annualCostSavings=cand.annualCostSavings,
+            group=cand.group,
+            reductionFraction=cand.reductionFraction,
+            capexTriple=cand.triples["capex"],
+            savingTriple=cand.triples["annualSaving"],
+            co2Triple=cand.triples["annualCo2"],
+        )
+        for cand in cands
+    ]
+    port = optimize_portfolio(actions, budget=150000, mode="max_co2", max_payback_months=48)
+    assert port.uncertaintyNote == UNCERTAINTY_DISCLOSURE
+    assert port.uncertainty.disclosure == UNCERTAINTY_DISCLOSURE
+    assert port.uncertainty.ranges.annualCo2.p10 <= port.uncertainty.ranges.annualCo2.p50 <= port.uncertainty.ranges.annualCo2.p90
+    assert port.uncertainty.ranges.capex.p10 <= port.uncertainty.ranges.capex.p90
+
+
+def test_internal_secret_fail_closed_and_hmac(monkeypatch):
+    import httpx
+    from app.main import app
+
+    payload = {"activities": [], "emissionFactors": [], "region": "India", "unitsProduced": 0}
+
+    async def _post(headers=None):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post("/internal/carbon/calculate", json=payload, headers=headers)
+
+    # Unset secret outside explicit APP_ENV=development fails closed with 503
+    monkeypatch.delenv("INTERNAL_SERVICE_SECRET", raising=False)
+    monkeypatch.delenv("APP_ENV", raising=False)
+    assert asyncio.run(_post()).status_code == 503
+
+    monkeypatch.setenv("APP_ENV", "production")
+    assert asyncio.run(_post()).status_code == 503
+
+    # Explicit APP_ENV=development allows local calls when secret is unset
+    monkeypatch.setenv("APP_ENV", "development")
+    assert asyncio.run(_post()).status_code == 200
+
+    # Configured secret requires matching X-Internal-Secret header
+    secret = "a" * 32
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", secret)
+    assert asyncio.run(_post()).status_code == 403
+    assert asyncio.run(_post(headers={"X-Internal-Secret": "wrong-secret"})).status_code == 403
+    assert asyncio.run(_post(headers={"X-Internal-Secret": secret})).status_code == 200
+
+
+def test_missing_measures_file_returns_503_and_warns_at_startup(monkeypatch, tmp_path, capsys):
+    import httpx
+    import app.recommendations.measures as measures_mod
+    from app.main import app, lifespan
+
+    missing_path = tmp_path / "does-not-exist" / "measures.json"
+    monkeypatch.setattr(measures_mod, "DEFAULT_MEASURES_PATH", missing_path)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("INTERNAL_SERVICE_SECRET", raising=False)
+
+    async def _run():
+        async with lifespan(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                return await client.post(
+                    "/internal/recommendations/score",
+                    json={"monthlyElectricityKwh": 3000, "monthlyElectricityCostInr": 24000},
+                )
+
+    res = asyncio.run(_run())
+    captured = capsys.readouterr()
+    assert "[Startup Warning]" in captured.out
+    assert "measures.json" in captured.out
+    assert res.status_code == 503
+    assert "measures.json" in res.json()["detail"]
+

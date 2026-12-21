@@ -4,6 +4,7 @@ import {
   Upload,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   Trash2,
   Sparkles,
   FileCheck,
@@ -46,6 +47,7 @@ export default function Activities() {
   const { selectedPeriod } = useAuth();
   const [tab, setTab] = useState('manual'); // 'manual' | 'upload'
   const [activities, setActivities] = useState([]);
+  const [summary, setSummary] = useState(null);
   const [scopeFilter, setScopeFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState(null);
@@ -78,8 +80,13 @@ export default function Activities() {
       const params = new URLSearchParams();
       if (selectedPeriod) params.set('period', selectedPeriod);
       if (scopeFilter) params.set('scope', scopeFilter);
-      const { data } = await api.get(`/activities?${params.toString()}`);
-      setActivities(data);
+      const summaryUrl = selectedPeriod ? `/calculations/summary?period=${selectedPeriod}` : '/calculations/summary';
+      const [actRes, sumRes] = await Promise.all([
+        api.get(`/activities?${params.toString()}`),
+        api.get(summaryUrl),
+      ]);
+      setActivities(actRes.data);
+      setSummary(sumRes.data);
     } finally {
       setLoading(false);
     }
@@ -215,6 +222,27 @@ export default function Activities() {
         >
           {banner.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
           <span>{banner.text}</span>
+        </div>
+      )}
+
+      {(summary?.excludedRecords?.length > 0 || summary?.incompleteCount > 0 || summary?.rejectedCount > 0) && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-start gap-3 text-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1.5">
+            <div>
+              <strong>{summary.excludedRecords?.length || (summary.incompleteCount || 0) + (summary.rejectedCount || 0)}</strong>{' '}
+              activity record(s) in {selectedPeriod} were excluded from emissions totals:
+            </div>
+            {summary.excludedRecords?.length > 0 && (
+              <ul className="list-disc pl-5 space-y-0.5 text-xs text-amber-800">
+                {summary.excludedRecords.map((rec, idx) => (
+                  <li key={`${rec.activityId}-${idx}`}>
+                    <strong>{rec.label}</strong> ({rec.status}): {rec.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </div>
       )}
 
@@ -599,14 +627,39 @@ export default function Activities() {
                           <span className="font-semibold text-slate-900">
                             {a.calculation.emissions?.value?.toLocaleString()} kg CO₂e
                           </span>
-                          <div className="text-[11px] text-slate-400">
-                            EF: {a.calculation.emissionFactor?.value} (v{a.calculation.emissionFactor?.version})
+                          <div className="text-[11px] text-slate-500">
+                            EF: {a.calculation.emissionFactor?.value} {a.calculation.emissionFactor?.unit || ''} (v{a.calculation.emissionFactor?.version})
+                            {a.calculation.emissionFactor?.sourceName && (
+                              <span> · {a.calculation.emissionFactor.sourceName}</span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {a.calculation.emissionFactor?.sourceStatus === 'TODO_VERIFY' && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                                TODO_VERIFY
+                              </span>
+                            )}
+                            {a.calculation.dataQuality === 'estimated' && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 text-[10px] font-medium">
+                                estimated
+                              </span>
+                            )}
+                            {a.calculation.warning && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-medium">
+                                {a.calculation.warning}
+                              </span>
+                            )}
                           </div>
                         </div>
                       ) : (
-                        <span className="text-xs text-amber-700 font-medium">
-                          {a.calculation?.status || 'Pending'}
-                        </span>
+                        <div>
+                          <span className="text-xs text-amber-700 font-medium">
+                            {a.calculation?.status || 'Pending'}
+                          </span>
+                          {a.calculation?.errorMessage && (
+                            <div className="text-[11px] text-amber-700">{a.calculation.errorMessage}</div>
+                          )}
+                        </div>
                       )}
                     </td>
                     <td className="px-4 py-3 text-xs capitalize text-slate-600">{a.sourceType}</td>

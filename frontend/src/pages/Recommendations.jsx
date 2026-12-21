@@ -1,5 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import { Lightbulb, RefreshCw, CheckCircle, XCircle, Wallet, Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Lightbulb, RefreshCw, CheckCircle, XCircle, Wallet, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceDot,
+  ReferenceLine,
+} from 'recharts';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
@@ -7,9 +18,17 @@ export default function Recommendations() {
   const { selectedPeriod } = useAuth();
   const [recs, setRecs] = useState([]);
   const [investments, setInvestments] = useState([]);
-  const [budget, setBudget] = useState('100000');
+  const [budget, setBudget] = useState(100000);
+  const [mode, setMode] = useState('max_co2');
+  const [maxPaybackMonths, setMaxPaybackMonths] = useState('48');
   const [optResult, setOptResult] = useState(null);
+  const [frontier, setFrontier] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [expandedAssumptions, setExpandedAssumptions] = useState({});
+
+  const toggleAssumptions = (id) => {
+    setExpandedAssumptions((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const load = async () => {
     const [rRes, iRes] = await Promise.all([
@@ -24,6 +43,51 @@ export default function Recommendations() {
     load();
   }, []);
 
+  const maxCapex = useMemo(() => {
+    const latestPeriod = recs
+      .map((r) => r.reportingPeriod)
+      .filter(Boolean)
+      .sort((a, b) => b.localeCompare(a))[0];
+    const excluded = new Set(['dismissed', 'in_progress', 'implemented']);
+    const totalEligibleCapex = recs
+      .filter((r) => (!latestPeriod || r.reportingPeriod === latestPeriod) && !excluded.has(r.status))
+      .reduce((sum, r) => sum + (Number(r.estimatedInvestment) || 0), 0);
+    return Math.max(5000, Math.ceil(totalEligibleCapex / 5000) * 5000 || 100000);
+  }, [recs]);
+
+  useEffect(() => {
+    if (budget > maxCapex) {
+      setBudget(maxCapex);
+    }
+  }, [maxCapex, budget]);
+
+  useEffect(() => {
+    if (recs.length === 0) return;
+    const paybackVal = maxPaybackMonths === '' ? null : Number(maxPaybackMonths);
+    if (paybackVal !== null && (!Number.isFinite(paybackVal) || paybackVal <= 0)) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const [optRes, frRes] = await Promise.all([
+          api.post('/recommendations/optimize', {
+            budget: Number(budget),
+            mode,
+            maxPaybackMonths: paybackVal,
+          }),
+          api.post('/recommendations/frontier', {
+            maxPaybackMonths: paybackVal,
+          }),
+        ]);
+        setOptResult(optRes.data);
+        setFrontier(frRes.data);
+      } catch {
+        // ignore transient errors while typing
+      }
+    }, 150);
+
+    return () => clearTimeout(timer);
+  }, [budget, mode, maxPaybackMonths, recs]);
+
   const handleGenerate = async () => {
     setBusy(true);
     try {
@@ -37,12 +101,6 @@ export default function Recommendations() {
   const handleStatus = async (id, status) => {
     await api.patch(`/recommendations/${id}/status`, { status });
     await load();
-  };
-
-  const handleOptimize = async (e) => {
-    e.preventDefault();
-    const { data } = await api.post('/recommendations/optimize', { budget: Number(budget) });
-    setOptResult(data);
   };
 
   return (
@@ -64,70 +122,264 @@ export default function Recommendations() {
         </button>
       </div>
 
-      {/* Budget-Constrained Knapsack Optimizer */}
-      <div className="bg-gradient-to-r from-slate-900 to-emerald-950 text-white rounded-xl p-5 shadow-md space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* Live Portfolio Optimizer & Pareto Frontier */}
+      <div className="bg-gradient-to-r from-slate-900 to-emerald-950 text-white rounded-xl p-5 shadow-md space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-              <Wallet className="w-4 h-4" /> Capital Budget Optimizer (0/1 Knapsack)
+            <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+              <Wallet className="w-4 h-4" /> Live Capital Portfolio Optimizer
+              {optResult && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                    optResult.exact
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                  }`}
+                >
+                  {optResult.exact ? 'exact' : 'approximate'}
+                </span>
+              )}
             </div>
-            <h2 className="text-lg font-bold mt-1">Maximize CO₂e Reduction Within Your Available Budget</h2>
+            <h2 className="text-lg font-bold mt-1">
+              {mode === 'max_npv'
+                ? 'Maximize Net Present Value (NPV) Within Budget'
+                : 'Maximize CO₂e Reduction Within Budget & Payback Cap'}
+            </h2>
           </div>
 
-          <form onSubmit={handleOptimize} className="flex items-center gap-2">
-            <div className="relative">
-              <span className="absolute left-3 top-2.5 text-slate-400 text-sm">₹</span>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Mode Toggle */}
+            <div className="inline-flex rounded-lg bg-slate-800 p-1 border border-slate-700 text-xs">
+              <button
+                type="button"
+                onClick={() => setMode('max_co2')}
+                className={`px-3 py-1.5 rounded-md font-semibold transition ${
+                  mode === 'max_co2' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Max CO₂
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('max_npv')}
+                className={`px-3 py-1.5 rounded-md font-semibold transition ${
+                  mode === 'max_npv' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Max NPV
+              </button>
+            </div>
+
+            {/* Payback Cap Input */}
+            <label className="flex items-center gap-2 text-xs text-slate-300 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5">
+              <span>Payback Cap (mo):</span>
               <input
                 type="number"
-                min="0"
-                step="1000"
-                value={budget}
-                onChange={(e) => setBudget(e.target.value)}
-                className="pl-7 pr-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white text-sm w-40 focus:outline-none focus:border-emerald-400"
+                min="1"
+                placeholder="None"
+                value={maxPaybackMonths}
+                onChange={(e) => setMaxPaybackMonths(e.target.value)}
+                className="w-16 bg-slate-900 border border-slate-600 rounded px-2 py-0.5 text-white text-xs focus:outline-none focus:border-emerald-400"
               />
-            </div>
-            <button
-              type="submit"
-              className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm rounded-lg flex items-center gap-1.5"
-            >
-              <Sparkles className="w-4 h-4" /> Optimize Plan
-            </button>
-          </form>
+            </label>
+          </div>
+        </div>
+
+        {/* Budget Slider */}
+        <div className="bg-white/5 border border-white/10 rounded-lg p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300 font-medium">Available Capital Budget</span>
+            <strong className="text-base text-emerald-300">₹{Number(budget).toLocaleString()}</strong>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={maxCapex}
+            step={5000}
+            value={budget}
+            onChange={(e) => setBudget(Number(e.target.value))}
+            className="w-full accent-emerald-400 cursor-pointer"
+          />
+          <div className="flex justify-between text-[11px] text-slate-400">
+            <span>₹0</span>
+            <span>Eligible CAPEX Pool: ₹{maxCapex.toLocaleString()}</span>
+          </div>
         </div>
 
         {optResult && (
-          <div className="bg-white/10 border border-white/15 rounded-lg p-4 space-y-2.5">
-            <div className="flex flex-wrap gap-6 text-sm">
-              <div>
-                <span className="text-slate-300 text-xs block">Selected Actions</span>
-                <strong>{optResult.selectedActions.length} initiatives</strong>
-              </div>
-              <div>
-                <span className="text-slate-300 text-xs block">Total CAPEX Used</span>
-                <strong>₹{optResult.totalInvestment.toLocaleString()}</strong>{' '}
-                <span className="text-xs text-slate-300">(₹{optResult.remainingBudget.toLocaleString()} left)</span>
-              </div>
-              <div>
-                <span className="text-slate-300 text-xs block">Annual CO₂e Reduction</span>
-                <strong className="text-emerald-300">
-                  {(optResult.totalAnnualEmissionReductionKg / 1000).toFixed(2)} tonnes/yr
+          <>
+            {/* 5 Portfolio KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              <div className="bg-white/10 border border-white/15 rounded-lg p-3">
+                <span className="text-slate-300 text-[11px] block">Total CO₂e Cut</span>
+                <strong className="text-lg text-emerald-300">
+                  {(optResult.totalAnnualEmissionReductionKg / 1000).toFixed(2)} t/yr
                 </strong>
+                <span className="text-[11px] text-slate-400 block">
+                  {optResult.totalAnnualEmissionReductionKg.toLocaleString()} kg/yr
+                </span>
               </div>
-              <div>
-                <span className="text-slate-300 text-xs block">Annual Cost Savings</span>
-                <strong className="text-emerald-300">₹{optResult.totalAnnualCostSavingsInr.toLocaleString()}/yr</strong>
+              <div className="bg-white/10 border border-white/15 rounded-lg p-3">
+                <span className="text-slate-300 text-[11px] block">Annual Savings</span>
+                <strong className="text-lg text-emerald-300">
+                  ₹{optResult.totalAnnualCostSavingsInr.toLocaleString()}
+                </strong>
+                <span className="text-[11px] text-slate-400 block">
+                  CAPEX: ₹{optResult.totalInvestment.toLocaleString()}
+                </span>
+              </div>
+              <div className="bg-white/10 border border-white/15 rounded-lg p-3">
+                <span className="text-slate-300 text-[11px] block">Portfolio Payback</span>
+                <strong className="text-lg text-white">
+                  {optResult.portfolioPaybackMonths !== null ? `${optResult.portfolioPaybackMonths} mo` : '—'}
+                </strong>
+                <span className="text-[11px] text-slate-400 block">
+                  Left: ₹{optResult.remainingBudget.toLocaleString()}
+                </span>
+              </div>
+              <div className="bg-white/10 border border-white/15 rounded-lg p-3">
+                <span className="text-slate-300 text-[11px] block">Portfolio NPV</span>
+                <strong className={`text-lg ${optResult.npv >= 0 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                  ₹{optResult.npv.toLocaleString()}
+                </strong>
+                <span className="text-[11px] text-slate-400 block">
+                  {optResult.assumptions?.horizonYears || 7} yr @ {Math.round((optResult.assumptions?.discountRate ?? 0.1) * 100)}%
+                </span>
+              </div>
+              <div className="bg-white/10 border border-white/15 rounded-lg p-3">
+                <span className="text-slate-300 text-[11px] block">Lifetime Cost / Tonne</span>
+                <strong className="text-lg text-white">
+                  {optResult.costPerTonneCo2 !== null
+                    ? `₹${Math.round(optResult.costPerTonneCo2).toLocaleString()}/t`
+                    : '—'}
+                </strong>
+                <span className="text-[11px] text-slate-400 block">CAPEX / lifetime tCO₂e</span>
               </div>
             </div>
-            {optResult.selectedActions.length > 0 && (
-              <div className="text-xs text-emerald-100 flex flex-wrap gap-2 pt-1">
-                {optResult.selectedActions.map((a) => (
-                  <span key={a.id} className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30">
-                    ✓ {a.title} (₹{a.estimatedInvestment.toLocaleString()})
-                  </span>
-                ))}
+
+            {/* Assumptions Bar */}
+            {optResult.assumptions && (
+              <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/25 rounded-lg px-3 py-2 space-y-1">
+                <div>
+                  <strong>Assumptions:</strong> Mode <code>{optResult.assumptions.mode}</code> · Payback cap{' '}
+                  {optResult.assumptions.maxPaybackMonths !== null
+                    ? `${optResult.assumptions.maxPaybackMonths} mo`
+                    : 'none'}{' '}
+                  · Discount rate {(optResult.assumptions.discountRate * 100).toFixed(0)}% · Horizon{' '}
+                  {optResult.assumptions.horizonYears} years (annuity factor {optResult.assumptions.annuityFactor}x).
+                </div>
+                {optResult.uncertainty?.ranges && (
+                  <div className="text-emerald-200">
+                    <strong>Monte Carlo P10–P90 ({optResult.uncertainty.draws} draws):</strong>{' '}
+                    CAPEX ₹{Math.round(optResult.uncertainty.ranges.capex.p10).toLocaleString()}–₹
+                    {Math.round(optResult.uncertainty.ranges.capex.p90).toLocaleString()} · Saving ₹
+                    {Math.round(optResult.uncertainty.ranges.annualSaving.p10).toLocaleString()}–₹
+                    {Math.round(optResult.uncertainty.ranges.annualSaving.p90).toLocaleString()}/yr · CO₂{' '}
+                    {(optResult.uncertainty.ranges.annualCo2.p10 / 1000).toFixed(2)}–
+                    {(optResult.uncertainty.ranges.annualCo2.p90 / 1000).toFixed(2)} t/yr · Payback{' '}
+                    {optResult.uncertainty.ranges.paybackMonths.p10}–
+                    {optResult.uncertainty.ranges.paybackMonths.p90} mo (P under cap:{' '}
+                    {Math.round((optResult.uncertainty.probabilityPaybackUnderCap || 0) * 100)}%) —{' '}
+                    <em>{optResult.uncertaintyNote || optResult.uncertainty.disclosure}</em>
+                  </div>
+                )}
               </div>
             )}
-          </div>
+
+            {/* Pareto Frontier Chart + Selected Actions Table */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-white/5 border border-white/10 rounded-lg p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold text-slate-200">
+                    CO₂e vs. CAPEX Pareto Frontier
+                  </span>
+                  <span className="text-[11px] text-amber-300">● Current portfolio</span>
+                </div>
+                <div className="h-56">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={frontier?.points || []}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
+                      <XAxis
+                        dataKey="capex"
+                        type="number"
+                        domain={[0, 'dataMax']}
+                        tick={{ fontSize: 11, fill: '#cbd5e1' }}
+                        tickFormatter={(v) => `₹${Math.round(v / 1000)}k`}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 11, fill: '#cbd5e1' }}
+                        tickFormatter={(v) => `${(v / 1000).toFixed(1)}t`}
+                      />
+                      <Tooltip
+                        contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', fontSize: '12px' }}
+                        formatter={(v) => [`${Number(v).toLocaleString()} kg CO₂e/yr`, 'CO₂e Cut']}
+                        labelFormatter={(l) => `CAPEX: ₹${Number(l).toLocaleString()}`}
+                      />
+                      <Line
+                        type="stepAfter"
+                        dataKey="co2Kg"
+                        stroke="#34d399"
+                        strokeWidth={2.5}
+                        dot={{ r: 3, fill: '#34d399' }}
+                      />
+                      <ReferenceLine x={Number(budget)} stroke="#94a3b8" strokeDasharray="4 4" />
+                      <ReferenceDot
+                        x={optResult.totalInvestment}
+                        y={optResult.totalAnnualEmissionReductionKg}
+                        r={6}
+                        fill="#f59e0b"
+                        stroke="#ffffff"
+                        strokeWidth={2}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-lg p-4 overflow-x-auto">
+                <div className="text-xs font-semibold text-slate-200 mb-2">
+                  Selected Actions ({optResult.selectedActions.length}) & Marginal Contribution
+                </div>
+                {optResult.selectedActions.length === 0 ? (
+                  <div className="h-44 flex items-center justify-center text-xs text-slate-400">
+                    No eligible actions fit within this budget and payback cap.
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="text-[11px] text-slate-400 border-b border-white/10">
+                      <tr>
+                        <th className="py-1.5 pr-2">Action</th>
+                        <th className="py-1.5 px-2 text-right">CAPEX</th>
+                        <th className="py-1.5 px-2 text-right">Marginal CO₂</th>
+                        <th className="py-1.5 pl-2 text-right">Marginal NPV</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/10">
+                      {optResult.selectedActions.map((a) => (
+                        <tr key={a.id}>
+                          <td className="py-2 pr-2 text-slate-100">
+                            <div className="font-medium">{a.title}</div>
+                            {a.group && (
+                              <span className="text-[10px] text-emerald-300">group: {a.group}</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-right whitespace-nowrap">
+                            ₹{a.estimatedInvestment.toLocaleString()}
+                          </td>
+                          <td className="py-2 px-2 text-right text-emerald-300 whitespace-nowrap">
+                            {a.marginalCo2Kg.toLocaleString()} kg
+                          </td>
+                          <td className="py-2 pl-2 text-right whitespace-nowrap">
+                            ₹{a.marginalNpvInr.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -146,9 +398,16 @@ export default function Recommendations() {
                   <Lightbulb className="w-5 h-5 text-emerald-600 shrink-0" />
                   <h3 className="font-bold text-slate-900 text-base">{rec.title}</h3>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold shrink-0">
-                  Score {rec.priorityScore}/100
-                </span>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold">
+                    Score {rec.priorityScore}/100
+                  </span>
+                  {rec.assumptionsStatus !== 'sourced' && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                      Assumptions not yet verified
+                    </span>
+                  )}
+                </div>
               </div>
 
               {rec.problemIdentified && (
@@ -164,20 +423,74 @@ export default function Recommendations() {
               <div>
                 <span className="text-slate-400 block">Investment</span>
                 <strong className="text-slate-900">₹{rec.estimatedInvestment.toLocaleString()}</strong>
+                {rec.ranges?.capex && (
+                  <span className="block text-[10px] text-slate-400">
+                    (₹{Math.round(rec.ranges.capex.p10).toLocaleString()} to ₹
+                    {Math.round(rec.ranges.capex.p90).toLocaleString()})
+                  </span>
+                )}
               </div>
               <div>
                 <span className="text-slate-400 block">Annual Savings</span>
                 <strong className="text-emerald-700">₹{rec.annualCostSavings.toLocaleString()}</strong>
+                {rec.ranges?.annualSaving && (
+                  <span className="block text-[10px] text-slate-400">
+                    (₹{Math.round(rec.ranges.annualSaving.p10).toLocaleString()} to ₹
+                    {Math.round(rec.ranges.annualSaving.p90).toLocaleString()})
+                  </span>
+                )}
               </div>
               <div>
                 <span className="text-slate-400 block">CO₂ Reduction</span>
                 <strong className="text-emerald-700">{(rec.annualEmissionReduction / 1000).toFixed(2)} t/yr</strong>
+                {rec.ranges?.annualCo2 && (
+                  <span className="block text-[10px] text-slate-400">
+                    ({(rec.ranges.annualCo2.p10 / 1000).toFixed(2)} to{' '}
+                    {(rec.ranges.annualCo2.p90 / 1000).toFixed(2)} t)
+                  </span>
+                )}
               </div>
               <div>
                 <span className="text-slate-400 block">Payback / ROI</span>
                 <strong className="text-slate-900">{rec.paybackMonths} mo ({rec.roiPct}%)</strong>
+                {rec.ranges?.paybackMonths && (
+                  <span className="block text-[10px] text-slate-400">
+                    ({rec.ranges.paybackMonths.p10} to {rec.ranges.paybackMonths.p90} mo)
+                  </span>
+                )}
               </div>
             </div>
+
+            {Array.isArray(rec.assumptionDetails) && rec.assumptionDetails.length > 0 && (
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => toggleAssumptions(rec._id)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                >
+                  {expandedAssumptions[rec._id] ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                  Show assumptions
+                </button>
+                {expandedAssumptions[rec._id] && (
+                  <div className="mt-2 bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1 text-[11px] text-slate-600">
+                    {rec.assumptionDetails.map((ad, i) => (
+                      <div key={i} className="flex flex-col sm:flex-row sm:justify-between gap-1">
+                        <span>
+                          <strong>{ad.parameter}:</strong> {ad.low} / {ad.likely} / {ad.high} ({ad.unit})
+                        </span>
+                        <span className={ad.source === 'TODO_VERIFY' ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
+                          {ad.sourceDisplay || (typeof ad.source === 'string' ? ad.source : ad.source?.name)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
               <span className="text-xs font-medium capitalize text-slate-500">

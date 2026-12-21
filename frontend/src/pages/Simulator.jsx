@@ -175,6 +175,12 @@ export default function Simulator() {
                 </div>
               )}
 
+              {result.usedDefaults && result.defaultsUsed?.length > 0 && (
+                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Illustrative default factor(s) used for missing DB entries: {result.defaultsUsed.join(', ')}.
+                </div>
+              )}
+
               <div className="h-52">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={chartData}>

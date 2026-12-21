@@ -3,7 +3,7 @@ const { createModel } = require('../config/createModel');
 
 const emissionFactorSchema = new mongoose.Schema(
   {
-    code: { type: String, required: true, unique: true },
+    code: { type: String, required: true, index: true },
     activityType: { type: String, enum: ['electricity', 'fuel', 'purchased_material'], required: true },
     category: { type: String, required: true },
     subType: { type: String, required: true, lowercase: true },
@@ -14,17 +14,24 @@ const emissionFactorSchema = new mongoose.Schema(
     expectedActivityUnit: { type: String, required: true },
     scope: { type: Number, enum: [1, 2, 3], required: true },
     dataQuality: { type: String, enum: ['activity_based', 'estimated', 'supplier_specific'], default: 'activity_based' },
+    sourceStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: 'verified' },
+    verificationStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: 'verified' },
     source: {
       name: { type: String, required: true },
       url: { type: String, default: null },
+      reference: { type: String, default: null },
     },
     validFrom: { type: Date },
     validTo: { type: Date },
     reportingYear: { type: Number, default: 2026 },
     version: { type: Number, default: 1 },
-    status: { type: String, enum: ['draft', 'active', 'archived'], default: 'active' },
+    status: { type: String, enum: ['draft', 'active', 'archived', 'superseded'], default: 'active' },
   },
   { timestamps: true }
 );
 
-module.exports = createModel('EmissionFactor', emissionFactorSchema);
+module.exports = createModel('EmissionFactor', emissionFactorSchema, (doc) => {
+  const status = doc.verificationStatus || doc.sourceStatus || 'verified';
+  doc.verificationStatus = status;
+  if (!doc.sourceStatus) doc.sourceStatus = status;
+});

@@ -5,6 +5,7 @@ const Organization = require('../models/Organization');
 const User = require('../models/User');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
+const { validatePassword, parsePeriodParam } = require('../utils/validation');
 
 const router = express.Router();
 
@@ -40,12 +41,16 @@ router.put('/me', requireRole('owner', 'manager'), async (req, res, next) => {
     if (!Array.isArray(org.monthlyProduction)) org.monthlyProduction = [];
 
     if (periodProduction && periodProduction.period && periodProduction.unitsProduced >= 0) {
-      const idx = org.monthlyProduction.findIndex((p) => p.period === periodProduction.period);
+      const validPeriod = parsePeriodParam(periodProduction.period, {
+        required: true,
+        fieldName: 'periodProduction.period',
+      });
+      const idx = org.monthlyProduction.findIndex((p) => p.period === validPeriod);
       if (idx >= 0) {
         org.monthlyProduction[idx].unitsProduced = Number(periodProduction.unitsProduced);
       } else {
         org.monthlyProduction.push({
-          period: periodProduction.period,
+          period: validPeriod,
           unitsProduced: Number(periodProduction.unitsProduced),
         });
       }
@@ -83,7 +88,11 @@ router.post('/me/members', requireRole('owner'), async (req, res, next) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'name, email, and password are required' });
     }
-    const existing = await User.findOne({ email: email.toLowerCase() });
+    const passwordCheck = validatePassword(password, email);
+    if (!passwordCheck.valid) {
+      return res.status(400).json({ error: passwordCheck.error });
+    }
+    const existing = await User.findOne({ email: String(email).trim().toLowerCase() });
     if (existing) {
       return res.status(409).json({ error: 'Email already registered' });
     }

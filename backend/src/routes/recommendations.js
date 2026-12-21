@@ -1,13 +1,16 @@
 const express = require('express');
 
 const Activity = require('../models/Activity');
+const EmissionFactor = require('../models/EmissionFactor');
 const Investment = require('../models/Investment');
 const Organization = require('../models/Organization');
 const Recommendation = require('../models/Recommendation');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
-const { getPeriodUnitsProduced, getSummaryForPeriod } = require('../services/calculationService');
+const { getLatestPeriod, getPeriodUnitsProduced, getSummaryForPeriod } = require('../services/calculationService');
+const { parsePeriodParam } = require('../utils/validation');
 const {
+  callRecommendationsFrontier,
   callRecommendationsOptimize,
   callRecommendationsScore,
   callRecommendationsSimulate,
@@ -17,7 +20,21 @@ const router = express.Router();
 router.use(authenticate);
 
 async function buildPeriodMetrics(organizationId, period) {
-  const targetPeriod = period || '2026-11';
+  const targetPeriod = period || (await getLatestPeriod(organizationId));
+  if (!targetPeriod) {
+    return {
+      targetPeriod: null,
+      unitsProduced: 0,
+      summary: { total: 0, scope1: 0, scope2: 0, scope3: 0 },
+      elecKwh: 0,
+      elecCost: 0,
+      dieselL: 0,
+      dieselCost: 0,
+      steelKg: 0,
+      plasticKg: 0,
+      materialCost: 0,
+    };
+  }
   const org = await Organization.findById(organizationId).lean();
   const activities = await Activity.find({
     organizationId,
@@ -67,56 +84,92 @@ async function buildPeriodMetrics(organizationId, period) {
   };
 }
 
+async function getActiveRecommendationFactors() {
+  const active = await EmissionFactor.find({ status: 'active' }).sort({ version: -1 }).lean();
+  const findFactor = (code, activityType, subType) =>
+    active.find((f) => f.code === code) ||
+    active.find((f) => f.activityType === activityType && f.subType === subType);
+
+  const grid = findFactor('IN_GRID_ELECTRICITY_2026', 'electricity', 'grid');
+  const diesel = findFactor('IN_DIESEL_COMBUSTION_2026', 'fuel', 'diesel');
+  const steelVirgin = findFactor('MAT_STEEL_VIRGIN_2026', 'purchased_material', 'steel');
+  const steelRecycled = findFactor('MAT_STEEL_RECYCLED_2026', 'purchased_material', 'recycled_steel');
+  const plastic = findFactor('MAT_PLASTIC_AVG_2026', 'purchased_material', 'plastic');
+
+  const factors = {};
+  if (grid?.value != null) factors.gridKgPerKwh = Number(grid.value);
+  if (diesel?.value != null) factors.dieselKgPerLitre = Number(diesel.value);
+  if (steelVirgin?.value != null) factors.steelVirginKgPerKg = Number(steelVirgin.value);
+  if (steelRecycled?.value != null) factors.steelRecycledKgPerKg = Number(steelRecycled.value);
+  if (plastic?.value != null) factors.plasticKgPerKg = Number(plastic.value);
+  return factors;
+}
+
+async function generateRecommendationsForPeriod(organizationId, period) {
+  const targetPeriod = period || (await getLatestPeriod(organizationId));
+  if (!targetPeriod) return [];
+
+  const [m, factors] = await Promise.all([
+    buildPeriodMetrics(organizationId, targetPeriod),
+    getActiveRecommendationFactors(),
+  ]);
+
+  const scoredRes = await callRecommendationsScore({
+    monthlyElectricityKwh: m.elecKwh,
+    monthlyElectricityCostInr: m.elecCost,
+    monthlyDieselLitres: m.dieselL,
+    monthlyDieselCostInr: m.dieselCost,
+    monthlySteelKg: m.steelKg,
+    monthlyPlasticKg: m.plasticKg,
+    totalMonthlyEmissionsKg: m.summary.total,
+    unitsProducedMonthly: m.unitsProduced,
+    factors,
+  });
+  const scored = Array.isArray(scoredRes) ? scoredRes : scoredRes?.recommendations || [];
+
+  // Keep accepted/implemented statuses if recommendation code already exists
+  const existing = await Recommendation.find({ organizationId }).lean();
+  const statusByCode = new Map(existing.map((e) => [e.code, e.status]));
+
+  await Recommendation.deleteMany({
+    organizationId,
+    status: { $in: ['suggested', 'dismissed'] },
+  });
+
+  const created = [];
+  for (const item of scored) {
+    const prevStatus = statusByCode.get(item.code);
+    if (prevStatus && ['accepted', 'in_progress', 'implemented'].includes(prevStatus)) {
+      const updated = await Recommendation.findOneAndUpdate(
+        { organizationId, code: item.code },
+        {
+          ...item,
+          reportingPeriod: targetPeriod,
+        },
+        { new: true }
+      );
+      created.push(updated);
+    } else {
+      const doc = await Recommendation.create({
+        organizationId,
+        ...item,
+        status: 'suggested',
+        reportingPeriod: targetPeriod,
+      });
+      created.push(doc);
+    }
+  }
+
+  return created.sort((a, b) => b.priorityScore - a.priorityScore);
+}
+
 router.post('/generate', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const period = req.body.period || '2026-11';
-    const m = await buildPeriodMetrics(req.organizationId, period);
-
-    const scored = await callRecommendationsScore({
-      monthlyElectricityKwh: m.elecKwh,
-      monthlyElectricityCostInr: m.elecCost,
-      monthlyDieselLitres: m.dieselL,
-      monthlyDieselCostInr: m.dieselCost,
-      monthlySteelKg: m.steelKg,
-      monthlyPlasticKg: m.plasticKg,
-      totalMonthlyEmissionsKg: m.summary.total,
-      unitsProducedMonthly: m.unitsProduced,
-    });
-
-    // Keep accepted/implemented statuses if recommendation code already exists
-    const existing = await Recommendation.find({ organizationId: req.organizationId }).lean();
-    const statusByCode = new Map(existing.map((e) => [e.code, e.status]));
-
-    await Recommendation.deleteMany({
-      organizationId: req.organizationId,
-      status: { $in: ['suggested', 'dismissed'] },
-    });
-
-    const created = [];
-    for (const item of scored) {
-      const prevStatus = statusByCode.get(item.code);
-      if (prevStatus && ['accepted', 'in_progress', 'implemented'].includes(prevStatus)) {
-        const updated = await Recommendation.findOneAndUpdate(
-          { organizationId: req.organizationId, code: item.code },
-          {
-            ...item,
-            reportingPeriod: period,
-          },
-          { new: true }
-        );
-        created.push(updated);
-      } else {
-        const doc = await Recommendation.create({
-          organizationId: req.organizationId,
-          ...item,
-          status: 'suggested',
-          reportingPeriod: period,
-        });
-        created.push(doc);
-      }
-    }
-
-    res.json(created.sort((a, b) => b.priorityScore - a.priorityScore));
+    const requestedPeriod = parsePeriodParam(req.body.period);
+    const period = requestedPeriod || (await getLatestPeriod(req.organizationId));
+    if (!period) return res.json([]);
+    const recs = await generateRecommendationsForPeriod(req.organizationId, period);
+    res.json(recs);
   } catch (err) {
     next(err);
   }
@@ -124,9 +177,15 @@ router.post('/generate', requireRole('owner', 'manager'), async (req, res, next)
 
 router.get('/', async (req, res, next) => {
   try {
-    const recs = await Recommendation.find({ organizationId: req.organizationId })
+    let recs = await Recommendation.find({ organizationId: req.organizationId })
       .sort({ priorityScore: -1 })
       .lean();
+    if (recs.length === 0) {
+      const latestPeriod = await getLatestPeriod(req.organizationId);
+      if (latestPeriod) {
+        recs = await generateRecommendationsForPeriod(req.organizationId, latestPeriod);
+      }
+    }
     res.json(recs);
   } catch (err) {
     next(err);
@@ -144,28 +203,94 @@ router.get('/investments/all', async (req, res, next) => {
   }
 });
 
+async function getEligibleOptimizationActions(organizationId) {
+  const allRecs = await Recommendation.find({ organizationId }).lean();
+  if (allRecs.length === 0) return { latestPeriod: null, actions: [] };
+
+  const periods = allRecs
+    .map((r) => r.reportingPeriod)
+    .filter(Boolean)
+    .sort((a, b) => b.localeCompare(a));
+  const latestPeriod = periods[0] || null;
+
+  const excludedStatuses = new Set(['dismissed', 'in_progress', 'implemented']);
+  const eligible = allRecs.filter(
+    (r) => (!latestPeriod || r.reportingPeriod === latestPeriod) && !excludedStatuses.has(r.status)
+  );
+
+  return {
+    latestPeriod,
+    actions: eligible.map((r) => ({
+      id: String(r._id),
+      title: r.title,
+      estimatedInvestment: r.estimatedInvestment,
+      annualEmissionReduction: r.annualEmissionReduction,
+      annualCostSavings: r.annualCostSavings,
+      priorityScore: r.priorityScore,
+      group: r.group || null,
+      reductionFraction: r.reductionFraction ?? null,
+      excludes: Array.isArray(r.excludes) ? r.excludes : [],
+      capexTriple: r.triples?.capex || null,
+      savingTriple: r.triples?.annualSaving || null,
+      co2Triple: r.triples?.annualCo2 || null,
+    })),
+  };
+}
+
+function parseOptimizationParams(body = {}) {
+  const mode = body.mode ?? 'max_co2';
+  if (!['max_co2', 'max_npv'].includes(mode)) {
+    return { error: "mode must be 'max_co2' or 'max_npv'" };
+  }
+
+  let maxPaybackMonths = 48;
+  if (body.maxPaybackMonths === null) {
+    maxPaybackMonths = null;
+  } else if (body.maxPaybackMonths !== undefined && body.maxPaybackMonths !== '') {
+    const parsed = Number(body.maxPaybackMonths);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return { error: 'maxPaybackMonths must be a positive number or null' };
+    }
+    maxPaybackMonths = parsed;
+  }
+
+  let discountRate = 0.10;
+  if (body.discountRate !== undefined && body.discountRate !== '') {
+    const parsed = Number(body.discountRate);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
+      return { error: 'discountRate must be between 0 and 1' };
+    }
+    discountRate = parsed;
+  }
+
+  let horizonYears = 7;
+  if (body.horizonYears !== undefined && body.horizonYears !== '') {
+    const parsed = Number(body.horizonYears);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+      return { error: 'horizonYears must be an integer between 1 and 50' };
+    }
+    horizonYears = parsed;
+  }
+
+  return { mode, maxPaybackMonths, discountRate, horizonYears };
+}
+
 router.post('/optimize', async (req, res, next) => {
   try {
     const budget = Number(req.body.budget);
     if (Number.isNaN(budget) || budget < 0) {
       return res.status(400).json({ error: 'Valid non-negative budget is required' });
     }
+    const params = parseOptimizationParams(req.body);
+    if (params.error) {
+      return res.status(400).json({ error: params.error });
+    }
 
-    const recs = await Recommendation.find({
-      organizationId: req.organizationId,
-      status: { $ne: 'dismissed' },
-    }).lean();
-
+    const { actions } = await getEligibleOptimizationActions(req.organizationId);
     const opt = await callRecommendationsOptimize({
       budget,
-      actions: recs.map((r) => ({
-        id: String(r._id),
-        title: r.title,
-        estimatedInvestment: r.estimatedInvestment,
-        annualEmissionReduction: r.annualEmissionReduction,
-        annualCostSavings: r.annualCostSavings,
-        priorityScore: r.priorityScore,
-      })),
+      actions,
+      ...params,
     });
 
     res.json(opt);
@@ -174,17 +299,44 @@ router.post('/optimize', async (req, res, next) => {
   }
 });
 
+router.post('/frontier', async (req, res, next) => {
+  try {
+    const params = parseOptimizationParams(req.body);
+    if (params.error) {
+      return res.status(400).json({ error: params.error });
+    }
+
+    const { actions } = await getEligibleOptimizationActions(req.organizationId);
+    const frontier = await callRecommendationsFrontier({
+      actions,
+      maxPaybackMonths: params.maxPaybackMonths,
+      discountRate: params.discountRate,
+      horizonYears: params.horizonYears,
+      maxPoints: 30,
+    });
+
+    res.json(frontier);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/simulate', async (req, res, next) => {
   try {
     const {
-      period = '2026-11',
+      period,
       electricityReductionPct = 0,
       dieselReductionPct = 0,
       materialSubstitutionPct = 0,
       solarGenerationKwh = 0,
     } = req.body;
 
-    const m = await buildPeriodMetrics(req.organizationId, period);
+    const requestedPeriod = parsePeriodParam(period);
+    const targetPeriod = requestedPeriod || (await getLatestPeriod(req.organizationId));
+    const [m, factors] = await Promise.all([
+      buildPeriodMetrics(req.organizationId, targetPeriod),
+      getActiveRecommendationFactors(),
+    ]);
     const simResult = await callRecommendationsSimulate({
       baselineScope1Kg: m.summary.scope1,
       baselineScope2Kg: m.summary.scope2,
@@ -193,12 +345,14 @@ router.post('/simulate', async (req, res, next) => {
       monthlyElectricityCostInr: m.elecCost,
       monthlyDieselLitres: m.dieselL,
       monthlyDieselCostInr: m.dieselCost,
+      monthlySteelKg: m.steelKg,
       monthlyMaterialCostInr: m.materialCost,
       unitsProducedMonthly: m.unitsProduced,
       electricityReductionPct: Number(electricityReductionPct),
       dieselReductionPct: Number(dieselReductionPct),
       materialSubstitutionPct: Number(materialSubstitutionPct),
       solarGenerationKwh: Number(solarGenerationKwh),
+      factors,
     });
 
     res.json(simResult);

@@ -101,6 +101,13 @@ export default function Analytics() {
           </div>
           <p className="text-xs text-slate-500 mt-1">
             Total: {(intensity?.totalEmissionsKg || 0).toLocaleString()} kg CO₂e ÷ {(intensity?.unitsProduced || 0).toLocaleString()} {intensity?.productionUnit}
+            {intensity?.productionSource && intensity.productionSource !== 'reported' && (
+              <span className="ml-1 text-amber-700 font-medium">
+                {intensity.productionSource === 'capacity_assumed'
+                  ? '· based on rated capacity (assumed)'
+                  : '· no production figure'}
+              </span>
+            )}
           </p>
         </div>
 
@@ -197,8 +204,20 @@ export default function Analytics() {
                   <td className="px-4 py-2.5"><ScopeBadge scope={f.scope} /></td>
                   <td className="px-4 py-2.5">{f.region}</td>
                   <td className="px-4 py-2.5 font-semibold">{f.value} {f.unit}</td>
-                  <td className="px-4 py-2.5 capitalize">{f.dataQuality?.replace('_', ' ')}</td>
-                  <td className="px-4 py-2.5 text-slate-500">{f.source?.name} (v{f.version})</td>
+                  <td className="px-4 py-2.5">
+                    <span className="capitalize">{f.dataQuality?.replace('_', ' ')}</span>
+                    {f.sourceStatus === 'TODO_VERIFY' && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                        TODO_VERIFY
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5 text-slate-500">
+                    {f.source?.name} (v{f.version})
+                    {f.source?.reference && (
+                      <div className="text-[10px] text-slate-400">{f.source.reference}</div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
