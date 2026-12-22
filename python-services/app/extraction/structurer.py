@@ -68,21 +68,73 @@ def _parse_number(raw: str) -> Optional[float]:
 
 
 def _normalize_date(raw_date: str) -> Optional[str]:
-    cleaned = raw_date.strip()
+    cleaned = re.sub(r"\s*,\s*", ", ", re.sub(r"\s+", " ", raw_date.strip()))
     formats = [
         "%Y-%m-%d",
         "%d-%m-%Y",
         "%d/%m/%Y",
+        "%d-%b-%Y",
+        "%d-%B-%Y",
         "%d %B %Y",
         "%d %b %Y",
         "%B %d, %Y",
         "%b %d, %Y",
+        "%B %d %Y",
+        "%b %d %Y",
     ]
     for fmt in formats:
         try:
             return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
+    return None
+
+
+_DATE_VALUE_RE = (
+    r"("
+    r"\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}"
+    r"|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-]+\d{4}"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},?\s+\d{4}"
+    r")"
+)
+
+
+def _extract_invoice_date(text: str) -> Optional[str]:
+    # Strip Due Date and Billing Period segments so they are never mistaken for the invoice date.
+    sanitized_lines = []
+    for raw_line in text.splitlines():
+        line = re.sub(r"[ \t]+", " ", raw_line).strip()
+        line = re.sub(
+            r"\b(?:(?:payment\s+)?due\s*date|billing\s*period)\b[^\n\r]*?(?=\b(?:invoice\s*date|bill\s*date|date\s*of\s*issue|billing\s*date)\b|$)",
+            " ",
+            line,
+            flags=re.IGNORECASE,
+        )
+        sanitized_lines.append(line)
+    sanitized = "\n".join(sanitized_lines)
+
+    labelled_patterns = [
+        r"\b(?:invoice\s*date|bill\s*date|date\s*of\s*issue|billing\s*date)\b\s*[:\-]?\s*" + _DATE_VALUE_RE,
+        r"(?<!due\s)\bdate\b\s*[:\-]?\s*" + _DATE_VALUE_RE,
+    ]
+    for pat in labelled_patterns:
+        for m in re.finditer(pat, sanitized, re.IGNORECASE):
+            normalized = _normalize_date(m.group(1))
+            if normalized:
+                return normalized
+
+    fallback_patterns = [
+        r"\b(\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b",
+    ]
+    for pat in fallback_patterns:
+        m = re.search(pat, sanitized, re.IGNORECASE)
+        if m:
+            normalized = _normalize_date(m.group(1))
+            if normalized:
+                return normalized
+
     return None
 
 
@@ -101,19 +153,9 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
     invoice_number = inv_match.group(1).strip() if inv_match else None
 
     # Detect date
-    date_iso: Optional[str] = None
-    date_patterns = [
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})",
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})",
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})",
-        r"\b(\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b",
-    ]
-    for pat in date_patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            date_iso = _normalize_date(m.group(1))
-            if date_iso:
-                break
+    date_iso: Optional[str] = _extract_invoice_date(text)
+    if not date_iso:
+        warnings.append("Invoice date not found; please verify date or billing month manually.")
 
     billing_month = date_iso[:7] if date_iso else None
     if not billing_month:

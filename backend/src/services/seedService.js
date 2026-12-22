@@ -48,30 +48,25 @@ async function seedEmissionFactors(customFactors = null) {
     if (Number(active.value) !== Number(seedItem.value)) {
       changes.push(`value ${active.value} -> ${seedItem.value}`);
     }
+    if (
+      (active.unit || '') !== (seedItem.unit || '') ||
+      (active.expectedActivityUnit || '') !== (seedItem.expectedActivityUnit || '')
+    ) {
+      changes.push(
+        `unit ${active.unit || 'none'}/${active.expectedActivityUnit || 'none'} -> ${seedItem.unit || 'none'}/${seedItem.expectedActivityUnit || 'none'}`
+      );
+    }
     const activeSource = active.source || {};
     const seedSource = seedItem.source || {};
     if (
       (activeSource.name || '') !== (seedSource.name || '') ||
       (activeSource.url || null) !== (seedSource.url || null) ||
-      (activeSource.reference || null) !== (seedSource.reference || null) ||
-      (active.sourceStatus || 'verified') !== (seedItem.sourceStatus || 'verified') ||
-      (active.verificationStatus || active.sourceStatus || 'verified') !==
-        (seedItem.verificationStatus || seedItem.sourceStatus || 'verified') ||
-      (active.dataQuality || 'activity_based') !== (seedItem.dataQuality || 'activity_based')
+      (activeSource.reference || null) !== (seedSource.reference || null)
     ) {
-      changes.push(`source/quality (${activeSource.name || 'none'} -> ${seedSource.name || 'none'})`);
-    }
-    if (Number(active.version || 1) !== Number(seedItem.version || 1)) {
-      changes.push(`seedVersion ${active.version} -> ${seedItem.version}`);
-    }
-    if (Number(active.reportingYear || 0) !== Number(seedItem.reportingYear || 0)) {
-      changes.push(`reportingYear ${active.reportingYear} -> ${seedItem.reportingYear}`);
+      changes.push(`source (${activeSource.name || 'none'} -> ${seedSource.name || 'none'})`);
     }
     if ((active.region || '') !== (seedItem.region || '')) {
       changes.push(`region ${active.region || 'none'} -> ${seedItem.region || 'none'}`);
-    }
-    if ((active.name || '') !== (seedItem.name || '')) {
-      changes.push(`name ${active.name || 'none'} -> ${seedItem.name || 'none'}`);
     }
 
     if (changes.length > 0) {

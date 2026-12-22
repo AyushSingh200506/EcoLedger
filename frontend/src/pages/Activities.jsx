@@ -16,35 +16,42 @@ import { ScopeBadge } from '../components/ScopeBadge';
 const ACTIVITY_PRESETS = {
   electricity: {
     label: 'Electricity (Grid Power · Scope 2)',
-    subTypes: [{ value: 'grid', label: 'Grid Electricity' }],
+    subTypes: [{ value: 'grid', label: 'Grid Electricity', units: ['kWh', 'MWh'] }],
     units: ['kWh', 'MWh'],
   },
   fuel: {
     label: 'Fuel Combustion (Generator / Vehicles · Scope 1)',
     subTypes: [
-      { value: 'diesel', label: 'Diesel (DG Set)' },
-      { value: 'petrol', label: 'Petrol (Vehicles)' },
-      { value: 'lpg', label: 'LPG (Furnace / Heating)' },
-      { value: 'natural_gas', label: 'Natural Gas (Boiler)' },
+      { value: 'diesel', label: 'Diesel (DG Set)', units: ['litre'] },
+      { value: 'petrol', label: 'Petrol (Vehicles)', units: ['litre'] },
+      { value: 'lpg', label: 'LPG (Furnace / Heating)', units: ['kg', 'tonne'] },
+      { value: 'natural_gas', label: 'Natural Gas (Boiler)', units: ['m3'] },
     ],
-    units: ['litre', 'kL', 'kg', 'm3'],
+    units: ['litre', 'kg', 'tonne', 'm3'],
   },
   purchased_material: {
     label: 'Purchased Raw Materials (Scope 3)',
     subTypes: [
-      { value: 'steel', label: 'Virgin Steel' },
-      { value: 'recycled_steel', label: 'Recycled Steel (EAF)' },
-      { value: 'plastic', label: 'Industrial Plastic (PP/HDPE)' },
-      { value: 'packaging', label: 'Cardboard & Packaging' },
-      { value: 'aluminum', label: 'Primary Aluminum' },
-      { value: 'copper', label: 'Copper' },
+      { value: 'steel', label: 'Virgin Steel', units: ['kg', 'tonne'] },
+      { value: 'recycled_steel', label: 'Recycled Steel (EAF)', units: ['kg', 'tonne'] },
+      { value: 'plastic', label: 'Industrial Plastic (PP/HDPE)', units: ['kg', 'tonne'] },
+      { value: 'packaging', label: 'Cardboard & Packaging', units: ['kg', 'tonne'] },
+      { value: 'aluminum', label: 'Primary Aluminum', units: ['kg', 'tonne'] },
+      { value: 'copper', label: 'Copper', units: ['kg', 'tonne'] },
     ],
     units: ['kg', 'tonne'],
   },
 };
 
+function getCompatibleUnits(activityType, subType) {
+  const preset = ACTIVITY_PRESETS[activityType];
+  if (!preset) return [];
+  const sub = preset.subTypes.find((st) => st.value === subType);
+  return sub?.units || preset.units;
+}
+
 export default function Activities() {
-  const { selectedPeriod } = useAuth();
+  const { selectedPeriod, setSelectedPeriod } = useAuth();
   const [tab, setTab] = useState('manual'); // 'manual' | 'upload'
   const [activities, setActivities] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -98,11 +105,13 @@ export default function Activities() {
 
   const handleActivityTypeChange = (newType) => {
     const preset = ACTIVITY_PRESETS[newType];
+    const firstSubType = preset.subTypes[0].value;
+    const compatUnits = getCompatibleUnits(newType, firstSubType);
     setManual((m) => ({
       ...m,
       activityType: newType,
-      subType: preset.subTypes[0].value,
-      unit: preset.units[0],
+      subType: firstSubType,
+      unit: compatUnits[0],
     }));
   };
 
@@ -123,12 +132,29 @@ export default function Activities() {
         notes: manual.notes,
       };
       const { data } = await api.post('/activities', payload);
-      setBanner({
-        type: 'success',
-        text: `Saved & calculated: ${data.calculation?.emissions?.value || 0} kg CO₂e (${data.calculation?.status})`,
-      });
+      const calc = data?.calculation;
+      const calcStatus = calc?.status;
+      if (calcStatus === 'calculated') {
+        setBanner({
+          type: 'success',
+          text: `Saved & calculated: ${calc?.emissions?.value || 0} kg CO₂e (${calcStatus})`,
+        });
+      } else {
+        const excludedMatch = data?.summary?.excludedRecords?.find(
+          (r) => String(r.activityId) === String(data?.activity?._id)
+        );
+        const reason = calc?.errorMessage || excludedMatch?.message || calcStatus || 'Calculation did not complete';
+        setBanner({
+          type: 'warning',
+          text: `Not counted in totals: ${reason}`,
+        });
+      }
       setManual((m) => ({ ...m, quantity: '', costAmount: '', supplierName: '', notes: '' }));
-      fetchActivities();
+      if (payload.reportingPeriodKey && payload.reportingPeriodKey !== selectedPeriod) {
+        setSelectedPeriod(payload.reportingPeriodKey, { manual: false });
+      } else {
+        fetchActivities();
+      }
     } catch (err) {
       setBanner({ type: 'error', text: err.response?.data?.error || 'Failed to save activity' });
     }
@@ -191,10 +217,15 @@ export default function Activities() {
         type: 'success',
         text: 'Verified invoice saved to activity ledger and carbon emissions recalculated!',
       });
+      const targetPeriod = verifyForm.reportingPeriodKey;
       setUploadedDoc(null);
       setVerifyForm(null);
       setSelectedFile(null);
-      fetchActivities();
+      if (targetPeriod && targetPeriod !== selectedPeriod) {
+        setSelectedPeriod(targetPeriod, { manual: false });
+      } else {
+        fetchActivities();
+      }
     } catch (err) {
       setBanner({ type: 'error', text: err.response?.data?.error || 'Confirmation failed' });
     }
@@ -238,10 +269,18 @@ export default function Activities() {
           className={`p-3.5 rounded-xl border text-sm flex items-center gap-2.5 ${
             banner.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : banner.type === 'warning'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
               : 'bg-red-50 border-red-200 text-red-800'
           }`}
         >
-          {banner.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          {banner.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+          ) : banner.type === 'warning' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0" />
+          )}
           <span>{banner.text}</span>
         </div>
       )}
@@ -314,7 +353,15 @@ export default function Activities() {
                 <label className="block text-xs font-medium text-slate-700 mb-1">Category / Material / Fuel</label>
                 <select
                   value={manual.subType}
-                  onChange={(e) => setManual((m) => ({ ...m, subType: e.target.value }))}
+                  onChange={(e) => {
+                    const nextSub = e.target.value;
+                    const compatUnits = getCompatibleUnits(manual.activityType, nextSub);
+                    setManual((m) => ({
+                      ...m,
+                      subType: nextSub,
+                      unit: compatUnits.includes(m.unit) ? m.unit : compatUnits[0],
+                    }));
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                 >
                   {ACTIVITY_PRESETS[manual.activityType].subTypes.map((st) => (
@@ -357,7 +404,7 @@ export default function Activities() {
                   onChange={(e) => setManual((m) => ({ ...m, unit: e.target.value }))}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                 >
-                  {ACTIVITY_PRESETS[manual.activityType].units.map((u) => (
+                  {getCompatibleUnits(manual.activityType, manual.subType).map((u) => (
                     <option key={u} value={u}>
                       {u}
                     </option>
@@ -460,11 +507,13 @@ export default function Activities() {
                         value={verifyForm.activityType}
                         onChange={(e) => {
                           const t = e.target.value;
+                          const firstSub = ACTIVITY_PRESETS[t].subTypes[0].value;
+                          const compatUnits = getCompatibleUnits(t, firstSub);
                           setVerifyForm((v) => ({
                             ...v,
                             activityType: t,
-                            subType: ACTIVITY_PRESETS[t].subTypes[0].value,
-                            unit: ACTIVITY_PRESETS[t].units[0],
+                            subType: firstSub,
+                            unit: compatUnits[0],
                           }));
                         }}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
@@ -481,7 +530,15 @@ export default function Activities() {
                       <label className="block text-xs font-medium text-slate-700 mb-1">Sub-Type / Material</label>
                       <select
                         value={verifyForm.subType}
-                        onChange={(e) => setVerifyForm((v) => ({ ...v, subType: e.target.value }))}
+                        onChange={(e) => {
+                          const nextSub = e.target.value;
+                          const compatUnits = getCompatibleUnits(verifyForm.activityType, nextSub);
+                          setVerifyForm((v) => ({
+                            ...v,
+                            subType: nextSub,
+                            unit: compatUnits.includes(v.unit) ? v.unit : compatUnits[0],
+                          }));
+                        }}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                       >
                         {ACTIVITY_PRESETS[verifyForm.activityType]?.subTypes.map((st) => (
@@ -523,11 +580,18 @@ export default function Activities() {
                         onChange={(e) => setVerifyForm((v) => ({ ...v, unit: e.target.value }))}
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                       >
-                        {ACTIVITY_PRESETS[verifyForm.activityType]?.units.map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
+                        {(() => {
+                          const compat = getCompatibleUnits(verifyForm.activityType, verifyForm.subType);
+                          const options =
+                            verifyForm.unit && !compat.includes(verifyForm.unit)
+                              ? [verifyForm.unit, ...compat]
+                              : compat;
+                          return options.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ));
+                        })()}
                       </select>
                     </div>
 
@@ -664,7 +728,7 @@ export default function Activities() {
                           <div className="flex flex-wrap gap-1 mt-1">
                             {a.calculation.emissionFactor?.sourceStatus === 'TODO_VERIFY' && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
-                                TODO_VERIFY
+                                Unverified - source pending
                               </span>
                             )}
                             {a.calculation.dataQuality === 'estimated' && (

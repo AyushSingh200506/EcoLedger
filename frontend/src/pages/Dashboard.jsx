@@ -27,29 +27,35 @@ import {
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ScopeBadge } from '../components/ScopeBadge';
+import { getPlainFactorName } from '../utils/factorLabels';
 
 const SCOPE_COLORS = ['#f59e0b', '#3b82f6', '#10b981'];
 
 export default function Dashboard() {
   const { selectedPeriod } = useAuth();
   const [summary, setSummary] = useState(null);
+  const [periodActivities, setPeriodActivities] = useState([]);
   const [trends, setTrends] = useState([]);
   const [recommendations, setRecommendations] = useState([]);
+  const [showUnverifiedDetails, setShowUnverifiedDetails] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setShowUnverifiedDetails(false);
     Promise.all([
       api.get(`/calculations/summary?period=${selectedPeriod}`),
       api.get('/calculations/trends'),
-      api.get('/recommendations'),
+      api.get(`/recommendations?period=${selectedPeriod}`),
+      api.get(`/activities?period=${selectedPeriod}`),
     ])
-      .then(([sumRes, trRes, recRes]) => {
+      .then(([sumRes, trRes, recRes, actRes]) => {
         if (!active) return;
         setSummary(sumRes.data);
         setTrends(trRes.data);
         setRecommendations(recRes.data);
+        setPeriodActivities(Array.isArray(actRes.data) ? actRes.data : []);
       })
       .finally(() => active && setLoading(false));
     return () => {
@@ -69,9 +75,55 @@ export default function Dashboard() {
 
   const topHotspots = (summary?.hotspots || []).slice(0, 3);
   const topRecs = recommendations.slice(0, 3);
+  const hasCalculatedActivity =
+    (summary?.totalEmissionsKg || 0) > 0 ||
+    (summary?.scope1 || 0) + (summary?.scope2 || 0) + (summary?.scope3 || 0) > 0;
   const totalSavingsOpp = recommendations
     .filter((r) => r.status !== 'dismissed')
     .reduce((acc, r) => acc + (r.annualCostSavings || 0), 0);
+
+  const calculatedRecords = periodActivities.filter((a) => a.calculation?.status === 'calculated');
+  const unverifiedRecords = calculatedRecords.filter(
+    (a) =>
+      a.calculation?.emissionFactor?.unverified ||
+      a.calculation?.emissionFactor?.verificationStatus === 'TODO_VERIFY' ||
+      a.calculation?.emissionFactor?.sourceStatus === 'TODO_VERIFY' ||
+      a.calculation?.dataQuality === 'estimated'
+  );
+  const unverifiedRecordCount =
+    unverifiedRecords.length > 0 ? unverifiedRecords.length : summary?.unverifiedCount || 0;
+  const totalRecordCount =
+    calculatedRecords.length > 0 ? calculatedRecords.length : unverifiedRecordCount;
+  const unverifiedKg = Number(
+    (unverifiedRecords.length > 0
+      ? unverifiedRecords.reduce((sum, a) => sum + (Number(a.calculation?.emissions?.value) || 0), 0)
+      : (summary?.unverifiedActivities || []).reduce((sum, a) => sum + (Number(a.emissionsKg) || 0), 0)
+    ).toFixed(2)
+  );
+  const totalKgForPct = Number(summary?.total || 0);
+  const unverifiedPct =
+    totalKgForPct > 0 ? Number(((unverifiedKg / totalKgForPct) * 100).toFixed(1)) : 0;
+
+  const affectedFactorTags = [];
+  const seenAffectedFactors = new Set();
+  const tagSourceList =
+    unverifiedRecords.length > 0 ? unverifiedRecords : summary?.unverifiedActivities || [];
+  for (const item of tagSourceList) {
+    const factorCode = item.calculation?.emissionFactor?.code || item.factorCode || '';
+    const plainName = getPlainFactorName({
+      factorCode,
+      subType: item.subType,
+      materialType: item.materialType,
+      fuelType: item.fuelType,
+      category: item.category,
+      activityType: item.activityType,
+      name: item.calculation?.emissionFactor?.name || item.factorName || item.label,
+    });
+    const key = factorCode || plainName;
+    if (seenAffectedFactors.has(key)) continue;
+    seenAffectedFactors.add(key);
+    affectedFactorTags.push({ factorCode, plainName });
+  }
 
   return (
     <div className="space-y-6">
@@ -128,21 +180,42 @@ export default function Dashboard() {
       {(summary?.hasUnverifiedFactors || summary?.unverifiedCount > 0) && (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-start gap-3 text-sm">
           <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="space-y-1">
+          <div className="space-y-2 flex-1 min-w-0">
+            <div className="font-semibold">Some figures are estimates</div>
             <div>
-              <strong>{summary.unverifiedCount || summary.unverifiedFactorCodes?.length || 0}</strong>{' '}
-              calculated activity record(s) use unverified (<code>TODO_VERIFY</code>) or estimated emission factors
-              {summary.unverifiedFactorCodes?.length > 0
-                ? `: ${summary.unverifiedFactorCodes.join(', ')}`
-                : ''}
-              .
+              {unverifiedRecordCount} of {totalRecordCount} records use factors whose source is still pending.
+              They make up {unverifiedKg.toLocaleString()} kg ({unverifiedPct}%) of the total.
             </div>
+            {affectedFactorTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {affectedFactorTags.map((tag) => (
+                  <span
+                    key={tag.factorCode || tag.plainName}
+                    title={tag.factorCode}
+                    className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium"
+                  >
+                    {tag.plainName}
+                  </span>
+                ))}
+              </div>
+            )}
             {summary.unverifiedActivities?.length > 0 && (
-              <div className="text-xs text-amber-800">
-                Affected records:{' '}
-                {summary.unverifiedActivities
-                  .map((a) => `${a.label} (${a.factorCode || a.verificationStatus})`)
-                  .join(' · ')}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => setShowUnverifiedDetails((v) => !v)}
+                  className="text-xs font-medium text-amber-800 underline hover:text-amber-950"
+                >
+                  {showUnverifiedDetails ? 'Hide details' : 'Show details'}
+                </button>
+                {showUnverifiedDetails && (
+                  <div className="text-xs text-amber-800">
+                    Affected records:{' '}
+                    {summary.unverifiedActivities
+                      .map((a) => `${a.label} (${a.factorCode || a.verificationStatus})`)
+                      .join(' · ')}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -206,12 +279,20 @@ export default function Dashboard() {
             <span>Identified Annual Savings</span>
             <Lightbulb className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-emerald-700">
-            ₹{totalSavingsOpp.toLocaleString()}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Across {recommendations.length} ranked initiatives
-          </div>
+          {hasCalculatedActivity ? (
+            <>
+              <div className="mt-2 text-2xl font-bold text-emerald-700">
+                ₹{totalSavingsOpp.toLocaleString()}
+              </div>
+              <div className="mt-1 text-xs text-slate-500">
+                Across {recommendations.length} ranked initiatives
+              </div>
+            </>
+          ) : (
+            <div className="mt-2 text-xs text-slate-500">
+              No activity data for {selectedPeriod}. Showing nothing until records are added.
+            </div>
+          )}
         </div>
       </div>
 
@@ -298,7 +379,7 @@ export default function Dashboard() {
                       <span className="text-[11px] text-slate-500 capitalize">{h.dataQuality?.replace('_', ' ')}</span>
                       {(h.unverified || h.verificationStatus === 'TODO_VERIFY') && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
-                          TODO_VERIFY
+                          Unverified - source pending
                         </span>
                       )}
                     </div>

@@ -10,6 +10,7 @@ const { authenticate, getJwtSecret, getRefreshSecret } = require('../middleware/
 const { isDemoModeEnabled } = require('../config/secrets');
 const { logAudit } = require('../services/auditService');
 const { seedDemoCompany, DEMO_EMAIL } = require('../services/seedService');
+const { getLatestCalculatedPeriod } = require('../services/calculationService');
 const { validatePassword } = require('../utils/validation');
 
 const router = express.Router();
@@ -115,6 +116,7 @@ router.post('/register', registerLimiter, async (req, res, next) => {
     res.status(201).json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: org._id },
       organization: org,
+      latestPeriod: null,
       ...tokens,
     });
   } catch (err) {
@@ -148,10 +150,14 @@ router.post('/login', loginLimiter, async (req, res, next) => {
     user.refreshTokenHash = hashRefreshToken(tokens.refreshToken);
     await user.save();
 
-    const org = await Organization.findById(user.organizationId).lean();
+    const [org, latestPeriod] = await Promise.all([
+      Organization.findById(user.organizationId).lean(),
+      getLatestCalculatedPeriod(user.organizationId),
+    ]);
     res.json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: user.organizationId },
       organization: org,
+      latestPeriod,
       ...tokens,
     });
   } catch (err) {
@@ -169,10 +175,14 @@ router.post('/demo', async (req, res, next) => {
     user.refreshTokenHash = hashRefreshToken(tokens.refreshToken);
     await user.save();
 
-    const org = await Organization.findById(user.organizationId).lean();
+    const [org, latestPeriod] = await Promise.all([
+      Organization.findById(user.organizationId).lean(),
+      getLatestCalculatedPeriod(user.organizationId),
+    ]);
     res.json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: user.organizationId },
       organization: org,
+      latestPeriod,
       ...tokens,
     });
   } catch (err) {
@@ -222,8 +232,11 @@ router.post('/logout', authenticate, async (req, res, next) => {
 
 router.get('/me', authenticate, async (req, res, next) => {
   try {
-    const org = await Organization.findById(req.organizationId).lean();
-    res.json({ user: req.user, organization: org });
+    const [org, latestPeriod] = await Promise.all([
+      Organization.findById(req.organizationId).lean(),
+      getLatestCalculatedPeriod(req.organizationId),
+    ]);
+    res.json({ user: req.user, organization: org, latestPeriod });
   } catch (err) {
     next(err);
   }

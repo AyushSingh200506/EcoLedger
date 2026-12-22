@@ -1237,6 +1237,60 @@ def test_real_sample_pdfs_end_to_end_extraction_and_calculation():
     assert round(total_added, 2) == 6817.31
 
 
+def test_invoice_date_labels_formats_exclusions_and_missing_warning():
+    """Verify Bill Date dd-Mon-yyyy, all supported formats/labels, Due Date/Billing Period exclusion, and missing-date warning."""
+    # Exact bug case: Bill Date: 05-Apr-2026
+    bill_text = """
+    Maharashtra State Electricity Distribution Co.
+    Bill Date: 05-Apr-2026
+    Due Date: 20-Apr-2026
+    Units Consumed: 1200 kWh
+    Total Amount Payable: Rs. 10,800
+    """
+    parsed_bill = deterministic_parse_invoice(bill_text)
+    assert parsed_bill.date == "2026-04-05"
+    assert parsed_bill.billingMonth == "2026-04"
+
+    # All required date formats and labels
+    cases = [
+        ("Invoice Date: 05-Apr-2026", "2026-04-05"),
+        ("Bill Date: 5-Apr-2026", "2026-04-05"),
+        ("Date of Issue: 05 Apr 2026", "2026-04-05"),
+        ("Billing Date: 5 Apr 2026", "2026-04-05"),
+        ("Date: April 5, 2026", "2026-04-05"),
+        ("Invoice Date: 08 April 2026", "2026-04-08"),
+        ("Date: 2026-04-05", "2026-04-05"),
+        ("Bill Date: 05/04/2026", "2026-04-05"),
+        ("Date of Issue: 05-04-2026", "2026-04-05"),
+    ]
+    for date_line, expected_iso in cases:
+        sample = f"Electricity Utility\n{date_line}\nUnits Consumed: 500 kWh\nTotal Amount Payable: Rs. 4,000"
+        parsed = deterministic_parse_invoice(sample)
+        assert parsed.date == expected_iso, f"Failed for {date_line}"
+
+    # Due Date and Billing Period must NOT be used as the invoice date
+    due_only = """
+    Electricity Utility
+    Due Date: 20-Apr-2026
+    Billing Period: 01-Apr-2026 to 30-Apr-2026
+    Units Consumed: 500 kWh
+    Total Amount Payable: Rs. 4,000
+    """
+    parsed_due_only = deterministic_parse_invoice(due_only)
+    assert parsed_due_only.date is None
+    assert any("date" in w.lower() for w in parsed_due_only.warnings)
+
+    # No date at all gives a warning
+    no_date = """
+    Electricity Utility
+    Units Consumed: 500 kWh
+    Total Amount Payable: Rs. 4,000
+    """
+    parsed_no_date = deterministic_parse_invoice(no_date)
+    assert parsed_no_date.date is None
+    assert any("date" in w.lower() for w in parsed_no_date.warnings)
+
+
 
 
 

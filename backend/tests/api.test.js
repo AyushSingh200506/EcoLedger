@@ -57,7 +57,7 @@ const initialDbMtime = initialDbExists ? fs.statSync(DATA_DB_FILE).mtimeMs : nul
 
 const app = require('../src/app');
 const { connectDB, disconnectDB } = require('../src/config/db');
-const { seedEmissionFactors, seedDemoCompany } = require('../src/services/seedService');
+const { seedDatabase, seedEmissionFactors, seedDemoCompany } = require('../src/services/seedService');
 const {
   getLatestPeriod,
   getPeriodUnitsProduced,
@@ -344,6 +344,33 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.equal(versions[1].version, 2);
     assert.equal(versions[1].status, 'active');
     assert.equal(versions[1].value, 0.65);
+
+    // Re-seeding twice after v2 with only metadata tweaks (version/name/reportingYear) must leave v2 unchanged
+    const updatedSeedItem = {
+      ...baseFactor,
+      value: 0.65,
+      source: { name: 'Test Source v2', url: 'https://example.com/v2' },
+      name: 'Renamed Label Only',
+      reportingYear: 2027,
+      version: 1,
+    };
+    await seedEmissionFactors([updatedSeedItem]);
+    await seedEmissionFactors([updatedSeedItem]);
+    versions = await EmissionFactor.find({ code: 'TEST_VERSIONED_FACTOR' }).sort({ version: 1 }).lean();
+    assert.equal(versions.length, 2);
+    assert.equal(versions[1].version, 2);
+    assert.equal(versions[1].status, 'active');
+
+    // Also verify restarting/re-seeding the full default seed file twice leaves all 11 factor versions unchanged
+    const beforeVersions = Object.fromEntries(
+      (await EmissionFactor.find({ status: 'active' }).lean()).map((f) => [f.code, f.version])
+    );
+    await seedEmissionFactors();
+    await seedEmissionFactors();
+    const afterVersions = Object.fromEntries(
+      (await EmissionFactor.find({ status: 'active' }).lean()).map((f) => [f.code, f.version])
+    );
+    assert.deepEqual(afterVersions, beforeVersions);
 
     // Clean up test factor so active factor list stays clean
     await EmissionFactor.deleteMany({ code: 'TEST_VERSIONED_FACTOR' });
@@ -1976,25 +2003,40 @@ describe('EcoLedger Backend API Integration Tests', () => {
     const pageCount = Number(pageMatch[1]);
     assert.ok(pageCount <= 3, `Expected <= 3 pages for 5 records + 5 roadmap items, got ${pageCount}`);
 
-    // 2. Invoice date & fallback first-of-month (never generation date 2026-12-xx for April 2026)
+    // 2. Period column shows billing month ('Apr 2026'), parsed invoice date note, and never 'invoice date not found' or YYYY-MM-01 fallback
     const compact = pdfText.replace(/\s+/g, ' ');
-    assert.ok(compact.includes('2026-04-14'));
-    assert.ok(compact.includes('2026-04-01'));
-    assert.match(compact, /invoice date not found/i);
+    assert.ok(compact.includes('Period Activity Quantity Factor Ref Factor status CO2e (kg)'));
+    assert.ok(compact.includes('Apr 2026'));
+    assert.ok(compact.includes('invoice date 14 Apr 2026'));
+    assert.ok(!compact.includes('2026-04-01'));
+    assert.ok(!/invoice date not found/i.test(compact));
 
     // 3. Buyer-facing wording & no literal TODO_VERIFY
     assert.ok(compact.includes('covers only records confirmed by the user'));
-    assert.ok(compact.includes('[confirmed by user]'));
+    assert.ok(compact.includes('APR-2026-01 · HPSEB · april-power-bill.pdf · confirmed by user'));
     assert.ok(!compact.includes('[verified]'));
     assert.ok(compact.includes('Unverified factor - source pending'));
     assert.ok(!compact.includes('TODO_VERIFY'));
 
-    // 4. Dynamic source refs [A], [B], [C]... & Read-this-first conditional caveats
+    // 4. Dynamic source refs [A], [B], [C]..., data quality card without abbreviations, two-decimal scope %, and trimmed Method & disclosures
     assert.ok(compact.includes('Read this first'));
     assert.ok(compact.includes('Where the emissions come from'));
     assert.ok(compact.includes('Emission factor sources'));
+    assert.equal((compact.match(/Ref Factor Value Source Status/g) || []).length, 1);
     assert.ok(compact.includes('[A]') && compact.includes('[B]') && compact.includes('[C]'));
     assert.ok(compact.includes('DESNZ 2026'));
+    assert.ok(compact.includes('Diesel uses a UK (DESNZ 2026) secondary factor'));
+    assert.ok(!compact.includes('use(s)'));
+    assert.ok(compact.includes('Carbon intensity uses rated capacity (1,000 pieces) because actual monthly production was not reported.'));
+    assert.ok(!compact.includes('pending verification (Unverified factor - source pending)'));
+    assert.ok(compact.includes('1 invoice'));
+    assert.ok(compact.includes('4 manual'));
+    assert.ok(compact.includes('3 unverified'));
+    assert.ok(!/\binv\b|\bman\b/.test(compact));
+    assert.match(compact, /\d+\.\d{2}%/);
+    assert.ok(compact.includes('IN_GRID_ELECTRICITY_2026 v1'));
+    assert.ok(!compact.includes('Factor Snapshot:'));
+    assert.ok(!compact.includes('Roadmap Assumptions Status:'));
 
     // Conditional caveats: a period with only grid electricity must NOT show UK diesel or unverified factor caveats
     const cleanElecOnly = await request(app)
@@ -2047,9 +2089,115 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.equal(shareRes.status, 201);
     const passRes = await request(app).get(`/api/v1/passport/${shareRes.body.token}`);
     assert.equal(passRes.status, 200);
-    assert.ok(passRes.body.activityRows.some((r) => r.date === '2026-04-14' && r.dateNote === null));
-    assert.ok(passRes.body.activityRows.some((r) => r.date === '2026-04-01 (invoice date not found)' && r.dateNote === 'invoice date not found'));
+    assert.ok(
+      passRes.body.activityRows.some(
+        (r) =>
+          r.periodLabel === 'Apr 2026' &&
+          r.date === 'Apr 2026' &&
+          r.dateNote === 'invoice date 14 Apr 2026' &&
+          r.dateMismatch === false
+      )
+    );
+    assert.ok(
+      passRes.body.activityRows.some(
+        (r) =>
+          r.periodLabel === 'Apr 2026' &&
+          r.date === 'Apr 2026' &&
+          r.dateNote === null &&
+          r.dateMismatch === false
+      )
+    );
     assert.ok(passRes.body.factorSnapshots.some((s) => s.verificationStatus === 'TODO_VERIFY'));
     assert.ok(passRes.body.disclosures.every((d) => !d.includes('TODO_VERIFY')));
+
+    // Cross-month invoice date note: March invoice booked to April shows 'invoice dated Mar 2026, booked to Apr 2026'
+    const crossDoc = await Document.create({
+      organizationId: orgId,
+      uploadedBy: userId,
+      documentType: 'fuel_invoice',
+      file: { originalName: 'mar-diesel-cross.pdf', storageKey: 'mar-diesel-cross.pdf', mimeType: 'application/pdf', sizeBytes: 120, fileHash: 'hash-cross-apr' },
+      extractedData: { date: '2026-03-29', billingMonth: '2026-03', supplierName: 'HPCL', invoiceNumber: 'MAR-CROSS-1' },
+      processingStatus: 'completed',
+      verificationStatus: 'verified',
+    });
+    await Activity.create({
+      organizationId: orgId,
+      activityType: 'fuel',
+      category: 'stationary_combustion',
+      subType: 'diesel',
+      fuelType: 'diesel',
+      quantity: 50,
+      unit: 'litre',
+      reportingPeriodKey: '2026-04',
+      sourceType: 'document',
+      documentId: crossDoc._id,
+      verificationStatus: 'verified',
+      createdBy: userId,
+    });
+    await recalculatePeriod(orgId, '2026-04', { recalculate: true, fallbackToLocal: true });
+    const crossGen = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-04' });
+    assert.equal(crossGen.status, 201);
+    const crossPdfText = extractPdfText(crossGen.body.filePath).replace(/\s+/g, ' ');
+    fs.unlinkSync(crossGen.body.filePath);
+    assert.ok(crossPdfText.includes('invoice dated Mar 2026, booked to Apr 2026'));
+    const crossPass = await request(app).get(`/api/v1/passport/${(await request(app).post(`/api/v1/reports/${crossGen.body._id}/share`).set('Authorization', `Bearer ${token}`)).body.token}`);
+    assert.equal(crossPass.status, 200);
+    assert.ok(
+      crossPass.body.activityRows.some(
+        (r) =>
+          r.periodLabel === 'Apr 2026' &&
+          r.dateNote === 'invoice dated Mar 2026, booked to Apr 2026' &&
+          r.dateMismatch === true
+      )
+    );
+  });
+
+  it('Period defaults and empty-period scoping: auth returns latestPeriod and empty period returns [] recommendations', async () => {
+    const demo = await request(app).post('/api/v1/auth/demo');
+    assert.equal(demo.status, 200);
+    assert.equal(demo.body.latestPeriod, '2026-11');
+
+    const meRes = await request(app)
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${demo.body.accessToken}`);
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.body.latestPeriod, '2026-11');
+
+    // Empty period must NOT leak recommendations from 2026-11
+    const emptyRecs = await request(app)
+      .get('/api/v1/recommendations?period=2025-01')
+      .set('Authorization', `Bearer ${demo.body.accessToken}`);
+    assert.equal(emptyRecs.status, 200);
+    assert.deepEqual(emptyRecs.body, []);
+
+    // New organization with no calculated activity returns latestPeriod: null
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Period Default User',
+      email: 'period-default@example.com',
+      password: 'Password123!',
+      companyName: 'Fresh Works Ltd',
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.body.latestPeriod, null);
+  });
+
+  it('Startup seed idempotency: running seedDatabase twice leaves every factor version unchanged', async () => {
+    const beforeFactors = await EmissionFactor.find({}).lean();
+    const beforeActiveVersions = Object.fromEntries(
+      beforeFactors.filter((f) => f.status === 'active').map((f) => [f.code, f.version])
+    );
+
+    await seedDatabase();
+    await seedDatabase();
+
+    const afterFactors = await EmissionFactor.find({}).lean();
+    const afterActiveVersions = Object.fromEntries(
+      afterFactors.filter((f) => f.status === 'active').map((f) => [f.code, f.version])
+    );
+    assert.deepEqual(afterActiveVersions, beforeActiveVersions);
+    assert.equal(afterFactors.length, beforeFactors.length);
   });
 });

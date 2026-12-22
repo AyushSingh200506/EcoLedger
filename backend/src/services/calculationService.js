@@ -27,7 +27,21 @@ function getPeriodUnitsProduced(org, period) {
   return getPeriodProductionInfo(org, period).unitsProduced;
 }
 
+async function getLatestCalculatedPeriod(organizationId) {
+  const calcs = await Calculation.find({ organizationId, status: 'calculated' })
+    .sort({ reportingPeriod: -1 })
+    .limit(1)
+    .select('reportingPeriod')
+    .lean();
+  if (calcs[0]?.reportingPeriod) {
+    return calcs[0].reportingPeriod;
+  }
+  return null;
+}
+
 async function getLatestPeriod(organizationId) {
+  const calcPeriod = await getLatestCalculatedPeriod(organizationId);
+  if (calcPeriod) return calcPeriod;
   const docs = await Activity.find({ organizationId, verificationStatus: 'verified' })
     .sort({ reportingPeriodKey: -1 })
     .limit(1)
@@ -665,4 +679,5 @@ module.exports = {
   getPeriodUnitsProduced,
   getPeriodProductionInfo,
   getLatestPeriod,
+  getLatestCalculatedPeriod,
 };

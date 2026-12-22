@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Calendar, FileDown, Link2, PlusCircle, ShieldCheck, Trash2 } from 'lucide-react';
+import { Calendar, FileDown, Link2, PlusCircle, Trash2 } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
+import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
 
 function formatPassportDate(report) {
   const raw = report?.generatedAt || report?.createdAt;
@@ -202,42 +204,25 @@ export default function Reports() {
           </div>
 
           {preview.roadmap?.items?.length > 0 && (
-            <div className="text-xs text-slate-600">
-              <strong>Roadmap ({preview.roadmap.assumptionsStatus}):</strong>{' '}
-              {preview.roadmap.items.map((r) => r.title).join('; ')} — <em>{preview.roadmap.disclaimer}</em>
+            <div className="text-xs text-slate-600 space-y-1">
+              <div className="font-semibold text-slate-800">
+                Decarbonization ideas (unverified - estimates, not commitments)
+              </div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {preview.roadmap.items.map((r, idx) => (
+                  <li key={r.id || idx}>{r.title}</li>
+                ))}
+              </ul>
+              {preview.roadmap.disclaimer && (
+                <div className="text-[11px] text-slate-500 italic">{preview.roadmap.disclaimer}</div>
+              )}
             </div>
           )}
 
-          {(preview.hasUnverifiedFactors || preview.factorSnapshots?.length > 0) && (
-            <div
-              className={`rounded-lg p-3 border text-xs space-y-1.5 ${
-                preview.hasUnverifiedFactors
-                  ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : 'bg-slate-50 border-slate-200 text-slate-700'
-              }`}
-            >
-              <div className="font-semibold">
-                Emission Factor Verification Status{' '}
-                {preview.hasUnverifiedFactors
-                  ? '— Contains unverified (Unverified - source pending) factors'
-                  : '— All applied factors source checked'}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(preview.factorSnapshots || []).map((s, idx) => (
-                  <span
-                    key={`${s.code}-${idx}`}
-                    className={`px-2 py-0.5 rounded border text-[11px] ${
-                      s.unverified || s.verificationStatus === 'TODO_VERIFY'
-                        ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
-                        : 'bg-white text-slate-700 border-slate-300'
-                    }`}
-                  >
-                    {s.code} ({s.region || 'Global'}): {s.unverified ? 'Unverified - source pending' : 'Source checked'}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+          <EmissionFactorVerificationBox
+            factorSnapshots={preview.factorSnapshots}
+            hasUnverifiedFactors={preview.hasUnverifiedFactors}
+          />
         </div>
       )}
 
@@ -313,18 +298,11 @@ export default function Reports() {
                   </div>
                 )}
 
-                {r.disclosures?.length > 0 && (
-                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" /> Transparency Disclosures
-                    </div>
-                    {r.disclosures.map((d, i) => (
-                      <p key={i} className="text-xs text-slate-600">
-                        • {d}
-                      </p>
-                    ))}
-                  </div>
-                )}
+                <TransparencyDisclosuresBox
+                  disclosures={r.disclosures}
+                  factorSnapshots={r.passportData?.factorSnapshots}
+                  className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-3"
+                />
               </div>
             );
           })

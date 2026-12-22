@@ -1,6 +1,7 @@
 const express = require('express');
 
 const Activity = require('../models/Activity');
+const Calculation = require('../models/Calculation');
 const EmissionFactor = require('../models/EmissionFactor');
 const Investment = require('../models/Investment');
 const Organization = require('../models/Organization');
@@ -177,6 +178,30 @@ router.post('/generate', requireRole('owner', 'manager'), async (req, res, next)
 
 router.get('/', async (req, res, next) => {
   try {
+    const requestedPeriod = parsePeriodParam(req.query.period);
+    if (requestedPeriod) {
+      const hasCalc = await Calculation.findOne({
+        organizationId: req.organizationId,
+        reportingPeriod: requestedPeriod,
+        status: 'calculated',
+      })
+        .select('_id')
+        .lean();
+      if (!hasCalc) {
+        return res.json([]);
+      }
+      let periodRecs = await Recommendation.find({
+        organizationId: req.organizationId,
+        reportingPeriod: requestedPeriod,
+      })
+        .sort({ priorityScore: -1 })
+        .lean();
+      if (periodRecs.length === 0) {
+        periodRecs = await generateRecommendationsForPeriod(req.organizationId, requestedPeriod);
+      }
+      return res.json(periodRecs);
+    }
+
     let recs = await Recommendation.find({ organizationId: req.organizationId })
       .sort({ priorityScore: -1 })
       .lean();
@@ -203,15 +228,16 @@ router.get('/investments/all', async (req, res, next) => {
   }
 });
 
-async function getEligibleOptimizationActions(organizationId) {
-  const allRecs = await Recommendation.find({ organizationId }).lean();
-  if (allRecs.length === 0) return { latestPeriod: null, actions: [] };
+async function getEligibleOptimizationActions(organizationId, targetPeriod = null) {
+  const query = targetPeriod ? { organizationId, reportingPeriod: targetPeriod } : { organizationId };
+  const allRecs = await Recommendation.find(query).lean();
+  if (allRecs.length === 0) return { latestPeriod: targetPeriod, actions: [] };
 
   const periods = allRecs
     .map((r) => r.reportingPeriod)
     .filter(Boolean)
     .sort((a, b) => b.localeCompare(a));
-  const latestPeriod = periods[0] || null;
+  const latestPeriod = targetPeriod || periods[0] || null;
 
   const excludedStatuses = new Set(['dismissed', 'in_progress', 'implemented']);
   const eligible = allRecs.filter(
@@ -286,7 +312,8 @@ router.post('/optimize', async (req, res, next) => {
       return res.status(400).json({ error: params.error });
     }
 
-    const { actions } = await getEligibleOptimizationActions(req.organizationId);
+    const requestedPeriod = req.body.period !== undefined && req.body.period !== '' ? parsePeriodParam(req.body.period) : null;
+    const { actions } = await getEligibleOptimizationActions(req.organizationId, requestedPeriod);
     const opt = await callRecommendationsOptimize({
       budget,
       actions,
@@ -306,7 +333,8 @@ router.post('/frontier', async (req, res, next) => {
       return res.status(400).json({ error: params.error });
     }
 
-    const { actions } = await getEligibleOptimizationActions(req.organizationId);
+    const requestedPeriod = req.body.period !== undefined && req.body.period !== '' ? parsePeriodParam(req.body.period) : null;
+    const { actions } = await getEligibleOptimizationActions(req.organizationId, requestedPeriod);
     const frontier = await callRecommendationsFrontier({
       actions,
       maxPaybackMonths: params.maxPaybackMonths,

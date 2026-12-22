@@ -139,40 +139,52 @@ export default function Analytics() {
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Emissions by Material & Fuel ({selectedPeriod})</h2>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={[...(breakdown?.byFuel || []), ...(breakdown?.byMaterial || [])]}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 12 }} />
-                <Tooltip formatter={(v) => `${Number(v).toLocaleString()} kg CO₂e`} />
-                <Bar dataKey="emissionsKg" name="Emissions (kg CO₂e)" fill="#059669" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {[...(breakdown?.byFuel || []), ...(breakdown?.byMaterial || [])].length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                No data for this period
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={[...(breakdown?.byFuel || []), ...(breakdown?.byMaterial || [])]}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} />
+                  <Tooltip formatter={(v) => `${Number(v).toLocaleString()} kg CO₂e`} />
+                  <Bar dataKey="emissionsKg" name="Emissions (kg CO₂e)" fill="#059669" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Carbon Intensity Trend (kg CO₂e / unit)</h2>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trends}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="period" tick={{ fontSize: 12 }} />
-                <YAxis tick={{ fontSize: 12 }} />
-                <Tooltip />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Line
-                  type="monotone"
-                  dataKey="carbonIntensity"
-                  name="kg CO₂e / unit"
-                  stroke="#2563eb"
-                  strokeWidth={2.5}
-                  dot={{ r: 4 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            {trends.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                No data for this period
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={trends}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="period" tick={{ fontSize: 12 }} />
+                  <YAxis tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Line
+                    type="monotone"
+                    dataKey="carbonIntensity"
+                    name="kg CO₂e / unit"
+                    stroke="#2563eb"
+                    strokeWidth={2.5}
+                    dot={{ r: 4 }}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
       </div>
@@ -208,7 +220,7 @@ export default function Analytics() {
                     <span className="capitalize">{f.dataQuality?.replace('_', ' ')}</span>
                     {f.sourceStatus === 'TODO_VERIFY' && (
                       <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
-                        TODO_VERIFY
+                        Unverified - source pending
                       </span>
                     )}
                   </td>

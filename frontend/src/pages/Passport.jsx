@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Leaf, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Leaf, ShieldAlert } from 'lucide-react';
 import api from '../services/api';
+import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
+import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
 
 export default function Passport() {
   const { token } = useParams();
@@ -140,6 +142,11 @@ export default function Passport() {
           </div>
         </div>
 
+        <EmissionFactorVerificationBox
+          factorSnapshots={passport.factorSnapshots}
+          hasUnverifiedFactors={passport.hasUnverifiedFactors}
+        />
+
         {/* Activity Table */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="p-4 border-b border-slate-200">
@@ -149,7 +156,7 @@ export default function Passport() {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-2.5">Date</th>
+                  <th className="px-4 py-2.5">Period</th>
                   <th className="px-4 py-2.5">Category</th>
                   <th className="px-4 py-2.5">Qty & Unit</th>
                   <th className="px-4 py-2.5">Factor</th>
@@ -160,7 +167,14 @@ export default function Passport() {
               <tbody className="divide-y divide-slate-100">
                 {(activityRows || []).map((r, i) => (
                   <tr key={i}>
-                    <td className="px-4 py-2.5 whitespace-nowrap">{r.date}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <div>{r.periodLabel || r.date}</div>
+                      {r.dateNote && (
+                        <div className={`text-[11px] ${r.dateMismatch ? 'text-amber-700' : 'text-slate-500'}`}>
+                          {r.dateNote}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5">{r.category}</td>
                     <td className="px-4 py-2.5 whitespace-nowrap">{r.quantity} {r.unit}</td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
@@ -221,17 +235,19 @@ export default function Passport() {
         {roadmap?.items?.length > 0 && (
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Decarbonization Roadmap ({passport.reportingPeriod})</h2>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Decarbonization ideas (unverified - estimates, not commitments)
+              </h2>
               <p className="text-xs text-slate-500">
-                Assumptions Status: <strong>{roadmap.assumptionsStatus}</strong> · Projected unless marked implemented · {roadmap.disclaimer}
+                Period: {passport.reportingPeriod} · Assumptions Status: <strong>{roadmap.assumptionsStatus}</strong> · Projected unless marked implemented · {passport.roadmap.disclaimer}
               </p>
             </div>
-            <div className="space-y-2">
+            <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-700">
               {roadmap.items.map((rec) => (
-                <div key={rec.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-slate-900">{rec.title}</div>
-                    <span className="px-2 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold uppercase text-slate-700">
+                <li key={rec.id} className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900">{rec.title}</span>
+                    <span className="px-2 py-0.5 rounded bg-slate-50 border border-slate-300 text-[10px] font-semibold uppercase text-slate-700">
                       {String(rec.status || 'suggested').replace('_', ' ')}
                     </span>
                   </div>
@@ -244,23 +260,17 @@ export default function Passport() {
                       </span>
                     )}
                   </div>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
           </div>
         )}
 
         {/* Disclosures */}
-        {disclosures?.length > 0 && (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Transparency Disclosures
-            </div>
-            {disclosures.map((d, i) => (
-              <p key={i} className="text-xs text-slate-600">• {d}</p>
-            ))}
-          </div>
-        )}
+        <TransparencyDisclosuresBox
+          disclosures={disclosures}
+          factorSnapshots={passport.factorSnapshots}
+        />
       </div>
     </div>
   );

@@ -131,28 +131,75 @@ async function buildPassportData({ organizationId, period }) {
     : [];
   const docById = new Map(linkedDocs.map((d) => [String(d._id), d]));
 
-  const resolveActivityDate = (act, docRec) => {
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  const formatPeriodLabel = (periodKey) => {
+    const m = String(periodKey || '').match(/^(\d{4})-(\d{2})$/);
+    if (!m) return String(periodKey || '');
+    const monthIdx = Number(m[2]) - 1;
+    if (monthIdx < 0 || monthIdx > 11) return String(periodKey || '');
+    return `${MONTHS_SHORT[monthIdx]} ${m[1]}`;
+  };
+
+  const formatInvoiceDateDisplay = (isoDate) => {
+    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(isoDate || '');
+    const monthIdx = Number(m[2]) - 1;
+    if (monthIdx < 0 || monthIdx > 11) return String(isoDate || '');
+    return `${m[3]} ${MONTHS_SHORT[monthIdx]} ${m[1]}`;
+  };
+
+  const extractIsoDate = (act, docRec) => {
     const rawCandidate =
       docRec?.extractedData?.date ||
       act.activityDate ||
       act.reportingPeriod?.startDate ||
       null;
-    if (rawCandidate) {
-      const str = String(rawCandidate).trim();
-      if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-        return { date: str.slice(0, 10), dateValue: str.slice(0, 10), dateNote: null };
-      }
-      const parsed = new Date(str);
-      if (!Number.isNaN(parsed.getTime())) {
-        const iso = parsed.toISOString().slice(0, 10);
-        return { date: iso, dateValue: iso, dateNote: null };
-      }
+    if (!rawCandidate) return null;
+    const str = String(rawCandidate).trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+      return str.slice(0, 10);
     }
-    const fallbackIso = `${targetPeriod}-01`;
+    const parsed = new Date(str);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+    return null;
+  };
+
+  const resolveActivityDate = (act, docRec, rowPeriod) => {
+    const periodLabel = formatPeriodLabel(rowPeriod);
+    const invoiceDateIso = extractIsoDate(act, docRec);
+    if (!invoiceDateIso) {
+      return {
+        period: rowPeriod,
+        periodLabel,
+        date: periodLabel,
+        invoiceDate: null,
+        dateNote: null,
+        dateMismatch: false,
+      };
+    }
+
+    const invoiceMonth = invoiceDateIso.slice(0, 7);
+    if (invoiceMonth !== rowPeriod) {
+      return {
+        period: rowPeriod,
+        periodLabel,
+        date: periodLabel,
+        invoiceDate: invoiceDateIso,
+        dateNote: `invoice dated ${formatPeriodLabel(invoiceMonth)}, booked to ${periodLabel}`,
+        dateMismatch: true,
+      };
+    }
+
     return {
-      date: `${fallbackIso} (invoice date not found)`,
-      dateValue: fallbackIso,
-      dateNote: 'invoice date not found',
+      period: rowPeriod,
+      periodLabel,
+      date: periodLabel,
+      invoiceDate: invoiceDateIso,
+      dateNote: `invoice date ${formatInvoiceDateDisplay(invoiceDateIso)}`,
+      dateMismatch: false,
     };
   };
 
@@ -178,7 +225,8 @@ async function buildPassportData({ organizationId, period }) {
     const act = c.activityId || {};
     const docRec = act.documentId ? docById.get(String(act.documentId)) : null;
     const ef = c.emissionFactor || {};
-    const resolvedDate = resolveActivityDate(act, docRec);
+    const rowPeriod = act.reportingPeriodKey || c.reportingPeriod || targetPeriod;
+    const resolvedDate = resolveActivityDate(act, docRec, rowPeriod);
     const categoryLabel = `${act.category || act.activityType || 'activity'} (${act.subType || act.activityType || 'n/a'})`;
     const efStatus = ef.verificationStatus || ef.sourceStatus || 'verified';
     const isUnverified = c.status === 'calculated' && efStatus === 'TODO_VERIFY';
@@ -186,9 +234,12 @@ async function buildPassportData({ organizationId, period }) {
       c.status === 'calculated' &&
       (isUnverified || c.dataQuality === 'estimated' || Boolean(c.warning));
     return {
+      period: resolvedDate.period,
+      periodLabel: resolvedDate.periodLabel,
       date: resolvedDate.date,
-      dateValue: resolvedDate.dateValue,
+      invoiceDate: resolvedDate.invoiceDate,
       dateNote: resolvedDate.dateNote,
+      dateMismatch: resolvedDate.dateMismatch,
       category: categoryLabel,
       shortActivity: formatShortActivity(act),
       supplierName: act.supplierName || docRec?.extractedData?.supplierName || null,
@@ -445,7 +496,9 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       factorSourceGroups.push(grp);
     }
     grp.items.push({
-      label: `${row.shortActivity || row.category} (v${row.factorVersion})`,
+      code: row.factorCode || row.category,
+      version: row.factorVersion,
+      name: row.shortActivity || row.category,
       value: row.factorValue,
       unit: row.factorUnit,
     });
@@ -457,20 +510,22 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
   const ukUsedRows = activityRows.filter((r) => r.status === 'calculated' && r.factorRegion === 'UK');
   if (ukUsedRows.length > 0) {
     const ukLabels = [...new Set(ukUsedRows.map((r) => r.shortActivity || r.category))];
+    const ukVerb = ukLabels.length === 1 ? 'uses' : 'use';
     readThisFirstNotes.push(
-      `${ukLabels.join(', ')} use(s) a UK (DESNZ 2026) secondary factor, not an India-specific one.`
+      `UK Secondary Factor Warning: ${ukLabels.join(', ')} ${ukVerb} a UK (DESNZ 2026) secondary factor, not an India-specific one.`
     );
   }
   const unverifiedUsedRows = activityRows.filter((r) => r.status === 'calculated' && r.unverifiedFactor);
   if (unverifiedUsedRows.length > 0) {
     const unverifiedLabels = [...new Set(unverifiedUsedRows.map((r) => r.shortActivity || r.category))];
+    const unvVerb = unverifiedLabels.length === 1 ? 'uses' : 'use';
     readThisFirstNotes.push(
-      `${unverifiedLabels.join(', ')} use reference values whose sources are still pending verification (Unverified factor - source pending).`
+      `${unverifiedLabels.join(', ')} ${unvVerb} reference values whose sources are still pending verification.`
     );
   }
   if (summary.productionSource === 'capacity_assumed') {
     readThisFirstNotes.push(
-      `* Carbon intensity uses rated capacity (${summary.unitsProduced.toLocaleString()} ${summary.productionUnit}, ${intensityBasis}) because actual monthly production was not reported.`
+      `* Carbon intensity uses rated capacity (${summary.unitsProduced.toLocaleString()} ${summary.productionUnit}) because actual monthly production was not reported.`
     );
   } else if (summary.productionSource === 'none') {
     readThisFirstNotes.push('No monthly production or rated capacity figure was reported; carbon intensity is not available.');
@@ -576,15 +631,15 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       ],
       [
         'DATA QUALITY',
-        `${dataQuality.confirmedInvoiceCount} inv / ${dataQuality.manualEntryCount} man`,
-        `${unverifiedCount} use unverified factors`,
+        `${dataQuality.confirmedInvoiceCount} ${dataQuality.confirmedInvoiceCount === 1 ? 'invoice' : 'invoices'}`,
+        `${dataQuality.manualEntryCount} manual · ${unverifiedCount} unverified`,
       ],
     ];
     kpiCards.forEach((c, i) => {
       const x = M + i * (cw + 10);
       doc.roundedRect(x, y, cw, 70, 6).lineWidth(0.8).fillAndStroke(C.soft, C.line);
       doc.fillColor(C.mute).font('Helvetica-Bold').fontSize(6.5).text(c[0], x + 10, y + 9, { width: cw - 20, characterSpacing: 0.4 });
-      const valFont = i === 3 ? 12.5 : (String(c[1]).length > 9 ? 15 : 19);
+      const valFont = i === 3 ? 15 : (String(c[1]).length > 9 ? 15 : 19);
       doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(valFont).text(c[1], x + 10, y + 24, { width: cw - 20, lineBreak: false });
       doc.fillColor(C.mute).font('Helvetica').fontSize(7).text(c[2], x + 10, y + 48, { width: cw - 20 });
     });
@@ -605,8 +660,8 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
         const pw = (W * p[2]) / 100;
         if (pw <= 0) return;
         doc.rect(bx, y, pw, 16).fill(p[3]);
-        if (pw >= 26) {
-          doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(8).text(`${p[2].toFixed(1)}%`, bx, y + 4, { width: pw, align: 'center', lineBreak: false });
+        if (pw >= 30) {
+          doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(7.5).text(`${Number(p[2]).toFixed(2)}%`, bx, y + 4.5, { width: pw, align: 'center', lineBreak: false });
         }
         bx += pw;
       });
@@ -647,8 +702,8 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
 
     // ---------- Ledger ----------
     h2('Activity ledger');
-    const cols = [66, 112, 60, 76, 26, 92, 83]; // sum = 515
-    const hdr = ['Date', 'Activity', 'Quantity', 'Factor', 'Ref', 'Factor status', 'CO2e (kg)'];
+    const cols = [86, 102, 58, 72, 26, 94, 77]; // sum = 515
+    const hdr = ['Period', 'Activity', 'Quantity', 'Factor', 'Ref', 'Factor status', 'CO2e (kg)'];
 
     const drawLedgerHeader = () => {
       need(24);
@@ -680,7 +735,9 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
 
       doc.font('Helvetica').fontSize(6.5);
       const subH = doc.heightOfString(subText, { width: cols[1] - 10 });
-      const rowH = Math.max(28, 18 + subH + 4);
+      doc.font('Helvetica').fontSize(6);
+      const noteH = r.dateNote ? doc.heightOfString(r.dateNote, { width: cols[0] - 8 }) : 0;
+      const rowH = Math.max(28, 18 + Math.max(subH, noteH) + 4);
       if (need(rowH + 4)) {
         drawLedgerHeader();
       }
@@ -688,13 +745,15 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       if (i % 2 === 1) doc.rect(M, ry, W, rowH).fill(C.soft);
 
       let x = M;
-      // Col 0: Date + note
-      doc.fillColor(C.body).font('Helvetica').fontSize(8).text(r.dateValue || r.date, x + 5, ry + (r.dateNote ? 6 : 10), {
+      // Col 0: Period + optional invoice date note
+      doc.fillColor(C.body).font('Helvetica').fontSize(8).text(r.periodLabel || r.date, x + 5, ry + (r.dateNote ? 6 : 10), {
         width: cols[0] - 8,
         lineBreak: false,
       });
       if (r.dateNote) {
-        doc.fillColor(C.amber).fontSize(6).text(r.dateNote, x + 5, ry + 16, { width: cols[0] - 8, lineBreak: false });
+        doc.fillColor(r.dateMismatch ? C.amber : C.mute).font('Helvetica').fontSize(6).text(r.dateNote, x + 5, ry + 17, {
+          width: cols[0] - 8,
+        });
       }
       x += cols[0];
 
@@ -778,10 +837,41 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     doc.moveDown(0.5);
     reset();
 
-    // ---------- Factor sources ----------
+    // ---------- Factor sources (keep whole table on one page) ----------
+    const fc = [26, 152, 64, 203, 70]; // sum = 515
+    const fh = ['Ref', 'Factor', 'Value', 'Source', 'Status'];
+    const preparedFactorRows = factorSourceGroups.map((grp) => {
+      const nameList = grp.items.map((it) => it.name).join(', ');
+      const idVerList = grp.items.map((it) => `${it.code} v${it.version}`).join(', ');
+      const valList = [...new Set(grp.items.map((it) => `${it.value} ${it.unit}`))].join(' / ');
+      const sourceText = grp.region === 'UK' && !/UK secondary/i.test(grp.sourceName)
+        ? `${grp.sourceName} (UK secondary factor)`
+        : grp.sourceName;
+
+      doc.font('Helvetica-Bold').fontSize(7.5);
+      const hName = doc.heightOfString(nameList, { width: fc[1] - 10 });
+      doc.font('Helvetica').fontSize(6.5);
+      const hId = doc.heightOfString(idVerList, { width: fc[1] - 10 });
+      doc.font('Helvetica').fontSize(7.5);
+      const hVal = doc.heightOfString(valList, { width: fc[2] - 10 });
+      const hSrc = doc.heightOfString(sourceText, { width: fc[3] - 10 });
+      const hh = Math.max(26, hName + hId + 12, hVal + 12, hSrc + 12);
+      return { grp, nameList, idVerList, valList, sourceText, hName, hh };
+    });
+
+    const totalFactorH =
+      44 +
+      18 +
+      (preparedFactorRows.length === 0
+        ? 22
+        : preparedFactorRows.reduce((sum, r) => sum + r.hh + 1, 0));
+    if (totalFactorH <= PH - 60 - M && doc.y + totalFactorH > PH - 60) {
+      doc.addPage();
+      doc.y = M;
+      reset();
+    }
+
     h2('Emission factor sources');
-    const fc = [26, 150, 66, 203, 70]; // sum = 515
-    const fh = ['Ref', 'Factor (version)', 'Value', 'Source', 'Status'];
     const drawFactorHeader = () => {
       need(20);
       const ry = doc.y;
@@ -796,22 +886,13 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     };
     drawFactorHeader();
 
-    if (factorSourceGroups.length === 0) {
+    if (preparedFactorRows.length === 0) {
       doc.fillColor(C.mute).font('Helvetica').fontSize(8).text('No active emission factor sources applied in this period.', M, doc.y + 6, { width: W });
       doc.y += 20;
       reset();
     } else {
-      factorSourceGroups.forEach((grp, i) => {
-        const nameList = grp.items.map((it) => it.label).join(', ');
-        const valList = [...new Set(grp.items.map((it) => `${it.value} ${it.unit}`))].join(' / ');
-        const sourceText = grp.region === 'UK' && !/UK secondary/i.test(grp.sourceName)
-          ? `${grp.sourceName} (UK secondary factor)`
-          : grp.sourceName;
-        doc.font('Helvetica').fontSize(7.5);
-        const hName = doc.heightOfString(nameList, { width: fc[1] - 10 });
-        const hVal = doc.heightOfString(valList, { width: fc[2] - 10 });
-        const hSrc = doc.heightOfString(sourceText, { width: fc[3] - 10 });
-        const hh = Math.max(22, hName + 10, hVal + 10, hSrc + 10);
+      preparedFactorRows.forEach((row, i) => {
+        const { grp, nameList, idVerList, valList, sourceText, hName, hh } = row;
         if (need(hh + 2)) {
           drawFactorHeader();
         }
@@ -820,7 +901,8 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
         let x = M;
         doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(7.5).text(`[${grp.ref}]`, x + 5, ry + 6, { width: fc[0] - 8 });
         x += fc[0];
-        doc.fillColor(C.body).font('Helvetica').fontSize(7.5).text(nameList, x + 5, ry + 6, { width: fc[1] - 10 });
+        doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(7.5).text(nameList, x + 5, ry + 5, { width: fc[1] - 10 });
+        doc.fillColor(C.mute).font('Helvetica').fontSize(6.5).text(idVerList, x + 5, ry + 5 + hName + 1, { width: fc[1] - 10 });
         x += fc[1];
         doc.fillColor(C.body).font('Helvetica').fontSize(7.5).text(valList, x + 5, ry + 6, { width: fc[2] - 10 });
         x += fc[2];
@@ -842,7 +924,14 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     reset();
 
     // ---------- Supporting evidence ----------
-    const docEvidence = evidenceDocuments.filter((ev) => ev.sourceType === 'document' || ev.invoiceNumber);
+    const rawDocEvidence = evidenceDocuments.filter((ev) => ev.sourceType === 'document' || ev.invoiceNumber);
+    const seenEvidenceKeys = new Set();
+    const docEvidence = rawDocEvidence.filter((ev) => {
+      const key = ev.documentId || `${ev.invoiceNumber || ''}:${ev.originalName || ev.category}`;
+      if (seenEvidenceKeys.has(key)) return false;
+      seenEvidenceKeys.add(key);
+      return true;
+    });
     if (docEvidence.length > 0 || dataQuality.excludedRecords.length > 0) {
       h2('Supporting invoices & excluded records');
       if (docEvidence.length > 0) {
@@ -852,9 +941,13 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
         for (const ev of docEvidence) {
           need(16);
           const evLabel = ev.verificationLabel || (ev.verificationStatus === 'verified' ? 'confirmed by user' : ev.verificationStatus);
-          const lineText = `${ev.invoiceNumber ? `${ev.invoiceNumber}  ` : ''}${ev.originalName || ev.category}${ev.supplierName ? ` · ${ev.supplierName}` : ''}   `;
-          doc.text(lineText, M, doc.y, { continued: true, width: W });
-          doc.fillColor(C.teal).text(`[${evLabel}]`);
+          const parts = [
+            ev.invoiceNumber || null,
+            ev.supplierName || null,
+            ev.originalName || ev.category,
+          ].filter(Boolean);
+          doc.text(`${parts.join(' · ')} · `, M, doc.y, { continued: true, width: W });
+          doc.fillColor(C.teal).text(evLabel);
           doc.fillColor(C.body);
           reset();
         }
@@ -944,14 +1037,22 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     // ---------- Methodology & disclosures ----------
     h2('Method and disclosures');
     doc.font('Helvetica').fontSize(8).fillColor(C.body);
-    const activeFactorVers =
-      factorSnapshots.length > 0
-        ? factorSnapshots.map((f) => `${f.code} v${f.version}`).join(', ')
-        : 'none';
+    const scope3Disclosure =
+      disclosures.find((d) => d.startsWith('Scope 3 Disclosure:')) ||
+      'Scope 3 Disclosure: Purchased goods emissions are quantity-based estimates using secondary industry-average emission factors.';
+    const scope2Disclosure =
+      disclosures.find((d) => d.startsWith('Scope 2 Methodology:')) ||
+      'Scope 2 Methodology: Location-based grid emission accounting applied per GHG Protocol.';
+    const productionDisclosure =
+      disclosures.find((d) => d.startsWith('Production Disclosure:')) ||
+      `Production Disclosure: Carbon intensity is based on ${summary.unitsProduced.toLocaleString()} ${summary.productionUnit} (${intensityBasis}).`;
+
     const methodLines = [
-      `Formula: E = AD x EF (normalized Activity Data multiplied by Emission Factor). Active versions: ${activeFactorVers}.`,
+      'Formula: E = AD x EF (normalized Activity Data multiplied by Emission Factor).',
       `Scope & Out-of-Scope Boundary: This passport covers only records confirmed by the user (${coveredCategories.length > 0 ? coveredCategories.join(', ') : 'none'}). Out of scope unless recorded: freight, commuting, business travel, capital goods, waste, and sold-product use/end-of-life.`,
-      ...disclosures,
+      scope3Disclosure,
+      scope2Disclosure,
+      productionDisclosure,
     ];
     for (const line of methodLines) {
       doc.font('Helvetica').fontSize(7.5);

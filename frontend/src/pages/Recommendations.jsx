@@ -17,6 +17,7 @@ import { useAuth } from '../context/AuthContext';
 export default function Recommendations() {
   const { selectedPeriod } = useAuth();
   const [recs, setRecs] = useState([]);
+  const [hasCalculatedActivity, setHasCalculatedActivity] = useState(true);
   const [investments, setInvestments] = useState([]);
   const [budget, setBudget] = useState(100000);
   const [mode, setMode] = useState('max_co2');
@@ -30,18 +31,24 @@ export default function Recommendations() {
     setExpandedAssumptions((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const load = async () => {
-    const [rRes, iRes] = await Promise.all([
-      api.get('/recommendations'),
+  const load = async (targetPeriod = selectedPeriod) => {
+    const [rRes, iRes, sumRes] = await Promise.all([
+      api.get(`/recommendations?period=${targetPeriod}`),
       api.get('/recommendations/investments/all'),
+      api.get(`/calculations/summary?period=${targetPeriod}`),
     ]);
-    setRecs(rRes.data);
+    const sumData = sumRes.data || {};
+    const hasCalc =
+      (sumData.totalEmissionsKg || 0) > 0 ||
+      (sumData.scope1 || 0) + (sumData.scope2 || 0) + (sumData.scope3 || 0) > 0;
+    setHasCalculatedActivity(hasCalc);
+    setRecs(hasCalc ? rRes.data : []);
     setInvestments(iRes.data);
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    load(selectedPeriod);
+  }, [selectedPeriod]);
 
   const maxCapex = useMemo(() => {
     const latestPeriod = recs
@@ -62,7 +69,11 @@ export default function Recommendations() {
   }, [maxCapex, budget]);
 
   useEffect(() => {
-    if (recs.length === 0) return;
+    if (!hasCalculatedActivity || recs.length === 0) {
+      setOptResult(null);
+      setFrontier(null);
+      return;
+    }
     const paybackVal = maxPaybackMonths === '' ? null : Number(maxPaybackMonths);
     if (paybackVal !== null && (!Number.isFinite(paybackVal) || paybackVal <= 0)) return;
 
@@ -70,11 +81,13 @@ export default function Recommendations() {
       try {
         const [optRes, frRes] = await Promise.all([
           api.post('/recommendations/optimize', {
+            period: selectedPeriod,
             budget: Number(budget),
             mode,
             maxPaybackMonths: paybackVal,
           }),
           api.post('/recommendations/frontier', {
+            period: selectedPeriod,
             maxPaybackMonths: paybackVal,
           }),
         ]);
@@ -86,7 +99,7 @@ export default function Recommendations() {
     }, 150);
 
     return () => clearTimeout(timer);
-  }, [budget, mode, maxPaybackMonths, recs]);
+  }, [budget, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod]);
 
   const handleGenerate = async () => {
     setBusy(true);
@@ -384,8 +397,17 @@ export default function Recommendations() {
       </div>
 
       {/* Recommendation Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {recs.map((rec) => (
+      {!hasCalculatedActivity ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 shadow-sm">
+          No activity data for {selectedPeriod}. Showing nothing until records are added.
+        </div>
+      ) : recs.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 shadow-sm">
+          No recommendations for {selectedPeriod} yet. Click Re-evaluate to generate initiatives from calculated activity.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {recs.map((rec) => (
           <div
             key={rec._id}
             className={`bg-white rounded-xl border p-5 shadow-sm flex flex-col justify-between space-y-4 ${
@@ -517,8 +539,9 @@ export default function Recommendations() {
               </div>
             </div>
           </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {/* Investments Tracker */}
       {investments.length > 0 && (
