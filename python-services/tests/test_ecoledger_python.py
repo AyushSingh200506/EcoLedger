@@ -940,3 +940,303 @@ def test_missing_measures_file_returns_503_and_warns_at_startup(monkeypatch, tmp
     assert res.status_code == 503
     assert "measures.json" in res.json()["detail"]
 
+
+def test_seed_factors_units_verified_flags_and_missing_not_zero():
+    """Verify real seed factors: MWh/kL/tonne conversions, VERIFIED vs TODO_VERIFY flags, Scopes 1/2/3, and missing factors."""
+    from pathlib import Path
+
+    seed_path = Path(__file__).resolve().parents[2] / "seed" / "emission-factors.json"
+    raw_factors = json.loads(seed_path.read_text(encoding="utf-8"))
+    factors = [
+        EmissionFactorInput(
+            factorId=f["code"],
+            code=f["code"],
+            activityType=f["activityType"],
+            subType=f["subType"],
+            name=f["name"],
+            region=f["region"],
+            value=f["value"],
+            unit=f["unit"],
+            expectedActivityUnit=f["expectedActivityUnit"],
+            scope=f["scope"],
+            version=f.get("version", 1),
+            sourceName=f["source"]["name"],
+            sourceStatus=f.get("sourceStatus"),
+            verificationStatus=f.get("sourceStatus"),
+            reportingYear=f.get("reportingYear"),
+            validFrom=f.get("validFrom"),
+            validTo=f.get("validTo"),
+        )
+        for f in raw_factors
+    ]
+
+    activities = [
+        ActivityInput(
+            activityId="a-elec",
+            activityType="electricity",
+            subType="grid",
+            quantity=2,
+            unit="MWh",
+            reportingPeriod="2026-10",
+            region="India",
+        ),
+        ActivityInput(
+            activityId="a-diesel",
+            activityType="fuel",
+            subType="diesel",
+            quantity=0.5,
+            unit="kL",
+            reportingPeriod="2026-10",
+            region="India",
+        ),
+        ActivityInput(
+            activityId="a-plastic",
+            activityType="purchased_material",
+            subType="plastic",
+            quantity=0.5,
+            unit="tonne",
+            reportingPeriod="2026-10",
+            region="India",
+        ),
+        ActivityInput(
+            activityId="a-missing",
+            activityType="purchased_material",
+            subType="titanium",
+            quantity=100,
+            unit="kg",
+            reportingPeriod="2026-10",
+            region="India",
+        ),
+    ]
+
+    results = [calculate_single_activity(act, factors) for act in activities]
+    by_id = {r.activityId: r for r in results}
+
+    # 2 MWh = 2000 kWh * 0.675 = 1350.0 kgCO2e (verified)
+    assert by_id["a-elec"].status == "calculated"
+    assert by_id["a-elec"].scope == 2
+    assert by_id["a-elec"].emissionsValue == 1350.0
+    assert by_id["a-elec"].emissionFactor["verificationStatus"] == "verified"
+
+    # 0.5 kL = 500 L * 2.66155 = 1330.775 (4 dp per activity; 1330.78 in aggregated summary)
+    assert by_id["a-diesel"].status == "calculated"
+    assert by_id["a-diesel"].scope == 1
+    assert by_id["a-diesel"].emissionsValue == round(500 * 2.66155, 4)
+    assert by_id["a-diesel"].emissionFactor["verificationStatus"] == "verified"
+
+    # 0.5 tonne = 500 kg * 3.10 = 1550.0 kgCO2e (TODO_VERIFY)
+    assert by_id["a-plastic"].status == "calculated"
+    assert by_id["a-plastic"].scope == 3
+    assert by_id["a-plastic"].emissionsValue == 1550.0
+    assert by_id["a-plastic"].emissionFactor["verificationStatus"] == "TODO_VERIFY"
+
+    # Missing factor must NOT silently resolve or return a calculated zero
+    assert by_id["a-missing"].status == "incomplete_missing_factor"
+    assert by_id["a-missing"].emissionsValue == 0.0
+
+    summary = aggregate_emissions(activities, results)
+    assert summary.scope1Kg == round(500 * 2.66155, 2)
+    assert summary.scope2Kg == 1350.0
+    assert summary.scope3Kg == 1550.0
+    assert summary.incompleteCount == 1
+
+
+def test_consistency_central_defaults_and_uk_secondary_selection():
+    """Ensure Python fallback defaults match central seed and UK secondary fuel labels do not pose as India-specific."""
+    from pathlib import Path
+
+    seed_path = Path(__file__).resolve().parents[2] / "seed" / "emission-factors.json"
+    raw_factors = json.loads(seed_path.read_text(encoding="utf-8"))
+    by_code = {f["code"]: f for f in raw_factors}
+
+    assert ILLUSTRATIVE_DEFAULTS["gridKgPerKwh"] == by_code["IN_GRID_ELECTRICITY_2026"]["value"]
+    assert ILLUSTRATIVE_DEFAULTS["dieselKgPerLitre"] == by_code["IN_DIESEL_COMBUSTION_2026"]["value"]
+    assert ILLUSTRATIVE_DEFAULTS["steelVirginKgPerKg"] == by_code["MAT_STEEL_VIRGIN_2026"]["value"]
+    assert ILLUSTRATIVE_DEFAULTS["steelRecycledKgPerKg"] == by_code["MAT_STEEL_RECYCLED_2026"]["value"]
+    assert ILLUSTRATIVE_DEFAULTS["plasticKgPerKg"] == by_code["MAT_PLASTIC_AVG_2026"]["value"]
+
+    for uk_code in ("IN_DIESEL_COMBUSTION_2026", "IN_PETROL_COMBUSTION_2026"):
+        assert by_code[uk_code]["region"] == "UK"
+        assert "UK secondary factor" in by_code[uk_code]["source"]["name"]
+
+    uk_diesel = EmissionFactorInput(
+        factorId=by_code["IN_DIESEL_COMBUSTION_2026"]["code"],
+        code=by_code["IN_DIESEL_COMBUSTION_2026"]["code"],
+        activityType="fuel",
+        subType="diesel",
+        name=by_code["IN_DIESEL_COMBUSTION_2026"]["name"],
+        region=by_code["IN_DIESEL_COMBUSTION_2026"]["region"],
+        value=by_code["IN_DIESEL_COMBUSTION_2026"]["value"],
+        unit=by_code["IN_DIESEL_COMBUSTION_2026"]["unit"],
+        expectedActivityUnit="litre",
+        scope=1,
+        sourceName=by_code["IN_DIESEL_COMBUSTION_2026"]["source"]["name"],
+        sourceStatus="verified",
+        verificationStatus="verified",
+        reportingYear=2026,
+    )
+    act = ActivityInput(
+        activityId="diesel-1",
+        activityType="fuel",
+        subType="diesel",
+        quantity=100,
+        unit="litre",
+        reportingPeriod="2026-10",
+    )
+
+    # Falls back cleanly to UK secondary factor when no India factor exists, preserving region='UK'
+    res_uk = calculate_single_activity(act, [uk_diesel], region="India")
+    assert res_uk.status == "calculated"
+    assert res_uk.emissionFactor["region"] == "UK"
+
+    # An explicit India-specific factor outranks UK secondary when both are present
+    in_diesel = uk_diesel.model_copy(
+        update={
+            "factorId": "CUSTOM_IN_DIESEL",
+            "code": "CUSTOM_IN_DIESEL",
+            "region": "India",
+            "value": 2.70,
+        }
+    )
+    res_in = calculate_single_activity(act, [uk_diesel, in_diesel], region="India")
+    assert res_in.emissionFactor["code"] == "CUSTOM_IN_DIESEL"
+    assert res_in.emissionFactor["region"] == "India"
+
+
+def test_todo_verify_factor_never_treated_as_verified():
+    """Calculation engine must mark TODO_VERIFY factors as estimated/unverified even for Scope 1/2."""
+    todo_scope1 = EmissionFactorInput(
+        factorId="IN_LPG_COMBUSTION_2026",
+        code="IN_LPG_COMBUSTION_2026",
+        activityType="fuel",
+        subType="lpg",
+        name="LPG",
+        region="India",
+        value=2.98,
+        unit="kgCO2e/kg",
+        expectedActivityUnit="kg",
+        scope=1,
+        dataQuality="activity_based",  # default value if caller forgets to pass estimated
+        sourceStatus="TODO_VERIFY",
+        verificationStatus="TODO_VERIFY",
+        reportingYear=2026,
+    )
+    act = ActivityInput(
+        activityId="lpg-1",
+        activityType="fuel",
+        subType="lpg",
+        quantity=50,
+        unit="kg",
+        reportingPeriod="2026-10",
+    )
+    res = calculate_single_activity(act, [todo_scope1], region="India")
+    assert res.status == "calculated"
+    assert res.dataQuality == "estimated"
+    assert res.emissionFactor["verificationStatus"] == "TODO_VERIFY"
+    assert res.emissionFactor["unverified"] is True
+
+
+def test_lpg_and_natural_gas_extraction_units():
+    """LPG and natural gas invoices extract kg and m3 cleanly even with shorthand quantity lines."""
+    lpg_raw = """
+    BharatGas Commercial LPG Invoice
+    Invoice No: LPG-2026-091
+    Date: 2026-10-14
+    Supplied 190 kg LPG cylinders for industrial furnace
+    Total Amount Payable: Rs. 17,100/-
+    """
+    lpg_parsed = deterministic_parse_invoice(lpg_raw)
+    assert lpg_parsed.documentType == "fuel_invoice"
+    assert lpg_parsed.activityType == "fuel"
+    assert lpg_parsed.fuelType == "lpg"
+    assert lpg_parsed.quantity == 190.0
+    assert lpg_parsed.unit == "kg"
+    assert lpg_parsed.amount == 17100.0
+    assert lpg_parsed.invoiceNumber == "LPG-2026-091"
+
+    ng_raw = """
+    GAIL PNG Industrial Fuel Invoice
+    Invoice No: PNG-2026-12
+    Date: 2026-10-20
+    Consumption: 350 Natural Gas
+    Total Amount: Rs. 14,000
+    """
+    ng_parsed = deterministic_parse_invoice(ng_raw)
+    assert ng_parsed.fuelType == "natural_gas"
+    assert ng_parsed.unit == "m3"
+
+
+def test_real_sample_pdfs_end_to_end_extraction_and_calculation():
+    """Extract and calculate the three real sample PDFs using pdfplumber/pypdf and real seed factors."""
+    from pathlib import Path
+    from app.ocr.extractor import extract_text_from_bytes
+
+    root = Path(__file__).resolve().parents[2]
+    raw_factors = json.loads((root / "seed" / "emission-factors.json").read_text(encoding="utf-8"))
+    factors = [
+        EmissionFactorInput(
+            factorId=f["code"],
+            code=f["code"],
+            activityType=f["activityType"],
+            subType=f["subType"],
+            name=f["name"],
+            region=f["region"],
+            value=f["value"],
+            unit=f["unit"],
+            expectedActivityUnit=f["expectedActivityUnit"],
+            scope=f["scope"],
+            version=f.get("version", 1),
+            sourceName=f["source"]["name"],
+            sourceStatus=f.get("sourceStatus"),
+            verificationStatus=f.get("sourceStatus"),
+            reportingYear=f.get("reportingYear"),
+            validFrom=f.get("validFrom"),
+            validTo=f.get("validTo"),
+        )
+        for f in raw_factors
+    ]
+
+    expected = {
+        "electricity_bill_nov2026.pdf": ("electricity", "grid", 5200.0, "kWh", 3510.0),
+        "diesel_invoice_nov2026.pdf": ("fuel", "diesel", 200.0, "litre", 532.31),
+        "steel_invoice_nov2026.pdf": ("purchased_material", "steel", 1500.0, "kg", 2775.0),
+    }
+
+    total_added = 0.0
+    for fname, (act_type, sub_type, exp_qty, exp_unit, exp_co2) in expected.items():
+        pdf_bytes = (root / "seed" / "sample_invoices" / fname).read_bytes()
+        text, engine, warn = extract_text_from_bytes(pdf_bytes, fname, "application/pdf")
+        assert warn is None
+        assert engine in {"pdfplumber", "pypdf"}
+        parsed = deterministic_parse_invoice(text)
+        assert parsed.activityType == act_type
+        assert parsed.subType == sub_type
+        assert parsed.quantity == exp_qty
+        assert parsed.unit == exp_unit
+        assert parsed.billingMonth == "2026-11"
+        assert parsed.amount is not None and parsed.amount > 0
+
+        calc = calculate_single_activity(
+            ActivityInput(
+                activityId=fname,
+                activityType=parsed.activityType,
+                subType=parsed.subType,
+                fuelType=parsed.fuelType,
+                materialType=parsed.materialType,
+                quantity=parsed.quantity,
+                unit=parsed.unit,
+                reportingPeriod=parsed.billingMonth,
+            ),
+            factors,
+            region="India",
+        )
+        assert calc.status == "calculated"
+        assert calc.emissionsValue == exp_co2
+        total_added += calc.emissionsValue
+
+    assert round(total_added, 2) == 6817.31
+
+
+
+
+

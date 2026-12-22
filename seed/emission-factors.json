@@ -16,7 +16,7 @@
     "source": {
       "name": "CEA CO2 Baseline Database v22.0, FY 2025-26, weighted average",
       "url": "https://cea.nic.in/api/cdm-report-version/view-pdf/en/82",
-      "reference": "Table S (p. 1) & Appendix C Table B (p. 28); weighted average incl. RES & cross-border transfers (not combined margin)"
+      "reference": "Table S (p. 1), Annexure-I (p. 22) & Appendix C Table B (p. 28); weighted average incl. RES, captive injection & cross-border transfers (not combined margin)"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -29,8 +29,8 @@
     "activityType": "fuel",
     "category": "stationary_combustion",
     "subType": "diesel",
-    "name": "Diesel (Generator & Stationary Combustion)",
-    "region": "India",
+    "name": "Diesel — Stationary Combustion (UK Secondary Factor)",
+    "region": "UK",
     "value": 2.66155,
     "unit": "kgCO2e/litre",
     "expectedActivityUnit": "litre",
@@ -39,9 +39,9 @@
     "sourceStatus": "verified",
     "verificationStatus": "verified",
     "source": {
-      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Diesel (100% mineral diesel)",
+      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Diesel (100% mineral diesel, UK secondary factor)",
       "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
-      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), ID 1_101_1012_8_1"
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1012_8_1; applied as UK secondary factor for India"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -54,8 +54,8 @@
     "activityType": "fuel",
     "category": "mobile_combustion",
     "subType": "petrol",
-    "name": "Petrol / Motor Gasoline (Company Vehicles)",
-    "region": "India",
+    "name": "Petrol / Motor Gasoline — Company Vehicles (UK Secondary Factor)",
+    "region": "UK",
     "value": 2.35372,
     "unit": "kgCO2e/litre",
     "expectedActivityUnit": "litre",
@@ -64,9 +64,9 @@
     "sourceStatus": "verified",
     "verificationStatus": "verified",
     "source": {
-      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Petrol (100% mineral petrol)",
+      "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Petrol (100% mineral petrol, UK secondary factor)",
       "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
-      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), ID 1_101_1018_8_1"
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1018_8_1; applied as UK secondary factor for India"
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",

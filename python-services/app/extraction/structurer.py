@@ -236,19 +236,24 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         sub_type = fuel_type
 
         qty_match = re.search(
-            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|m3|scm)?",
+            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|kilograms|m3|scm)?",
             text,
             re.IGNORECASE,
         )
         if not qty_match:
-            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl)\b", text, re.IGNORECASE)
+            qty_match = re.search(
+                r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl|kg|kilograms|m3|scm)\b",
+                text,
+                re.IGNORECASE,
+            )
             if qty_match:
                 fallback_used = True
         quantity = _parse_number(qty_match.group(1)) if qty_match else None
-        raw_u = (qty_match.group(2) or "litre").lower() if qty_match else "litre"
+        default_fuel_unit = "kg" if fuel_type == "lpg" else ("m3" if fuel_type == "natural_gas" else "litre")
+        raw_u = (qty_match.group(2) or default_fuel_unit).lower() if qty_match else default_fuel_unit
         if raw_u in {"kl"}:
             unit = "kL"
-        elif raw_u == "kg":
+        elif raw_u in {"kg", "kilograms"}:
             unit = "kg"
         elif raw_u in {"m3", "scm"}:
             unit = "m3"

@@ -67,6 +67,12 @@ async function seedEmissionFactors(customFactors = null) {
     if (Number(active.reportingYear || 0) !== Number(seedItem.reportingYear || 0)) {
       changes.push(`reportingYear ${active.reportingYear} -> ${seedItem.reportingYear}`);
     }
+    if ((active.region || '') !== (seedItem.region || '')) {
+      changes.push(`region ${active.region || 'none'} -> ${seedItem.region || 'none'}`);
+    }
+    if ((active.name || '') !== (seedItem.name || '')) {
+      changes.push(`name ${active.name || 'none'} -> ${seedItem.name || 'none'}`);
+    }
 
     if (changes.length > 0) {
       const nextVersion = Number(active.version || 1) + 1;

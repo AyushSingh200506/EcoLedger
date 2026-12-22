@@ -1,4 +1,5 @@
 const PERIOD_REGEX = /^\d{4}-\d{2}$/;
+const YEAR_REGEX = /^\d{4}$/;
 
 const COMMON_PASSWORDS = new Set([
   'password123',
@@ -73,10 +74,30 @@ function coerceFilterString(raw, fieldName = 'filter', allowedValues = null) {
   return normalized;
 }
 
+function parseYearParam(raw, { required = false, fieldName = 'year' } = {}) {
+  if (raw === undefined || raw === null || raw === '') {
+    if (required) {
+      throw makeValidationError(`${fieldName} is required and must match YYYY format`);
+    }
+    return null;
+  }
+  if (typeof raw !== 'string') {
+    String(raw);
+    throw makeValidationError(`${fieldName} must be a string in YYYY format`);
+  }
+  const normalized = String(raw).trim();
+  if (!YEAR_REGEX.test(normalized)) {
+    throw makeValidationError(`${fieldName} must be in YYYY format`);
+  }
+  return normalized;
+}
+
 module.exports = {
   PERIOD_REGEX,
+  YEAR_REGEX,
   COMMON_PASSWORDS,
   validatePassword,
   parsePeriodParam,
+  parseYearParam,
   coerceFilterString,
 };

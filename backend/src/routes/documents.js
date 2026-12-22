@@ -174,11 +174,51 @@ router.get('/:id/status', async (req, res, next) => {
   }
 });
 
+router.patch('/:id/reject', requireRole('owner', 'manager'), async (req, res, next) => {
+  try {
+    const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId });
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
+    if (doc.verificationStatus === 'verified' || doc.linkedActivityId) {
+      return res.status(409).json({ error: 'Already verified document cannot be marked rejected' });
+    }
+
+    const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim()
+      : 'Rejected during human review';
+    doc.verificationStatus = 'rejected';
+    doc.errorMessage = reason;
+    await doc.save();
+
+    await logAudit({
+      organizationId: req.organizationId,
+      userId: req.user._id,
+      action: 'DOCUMENT_REJECTED',
+      entityType: 'Document',
+      entityId: doc._id,
+      details: { reason },
+    });
+
+    res.json(doc);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Human-in-the-loop verification: confirm extracted fields and save as a verified Activity
 router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
     const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId });
     if (!doc) return res.status(404).json({ error: 'Document not found' });
+
+    if (doc.verificationStatus === 'rejected') {
+      return res.status(400).json({ error: 'Rejected document cannot be confirmed. Upload a corrected file.' });
+    }
+    if (doc.verificationStatus === 'verified' || doc.linkedActivityId) {
+      return res.status(409).json({ error: 'This document has already been confirmed to an activity.' });
+    }
+    if (doc.processingStatus === 'failed') {
+      return res.status(400).json({ error: 'Failed extraction cannot be confirmed without reprocessing.' });
+    }
 
     const {
       activityType,
@@ -200,28 +240,44 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       });
     }
 
-    if (quantity === undefined || quantity === null || Number(quantity) < 0) {
+    const numericQty = Number(quantity);
+    if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(numericQty) || numericQty < 0) {
       return res.status(400).json({ error: 'Valid non-negative quantity is required' });
     }
 
     const rawPeriod = reportingPeriodKey || doc.extractedData?.billingMonth || new Date().toISOString().slice(0, 7);
     const period = parsePeriodParam(rawPeriod, { required: true, fieldName: 'reportingPeriodKey' });
+    const resolvedActivityType = activityType || doc.extractedData?.activityType || 'electricity';
+    const resolvedInvoiceNo = String(invoiceNumber || doc.extractedData?.invoiceNumber || '').trim();
+    if (resolvedInvoiceNo && !allowDuplicate) {
+      const existingInv = await Activity.findOne({
+        organizationId: req.organizationId,
+        reportingPeriodKey: period,
+        activityType: resolvedActivityType,
+        invoiceNumber: resolvedInvoiceNo,
+      }).lean();
+      if (existingInv) {
+        return res.status(409).json({
+          error: `An activity for invoice '${resolvedInvoiceNo}' already exists in ${period}. Pass allowDuplicate=true to override.`,
+        });
+      }
+    }
 
     const activity = await Activity.create({
       organizationId: req.organizationId,
-      activityType: activityType || doc.extractedData?.activityType || 'electricity',
+      activityType: resolvedActivityType,
       category:
-        activityType === 'fuel'
+        resolvedActivityType === 'fuel'
           ? 'stationary_combustion'
-          : activityType === 'purchased_material'
+          : resolvedActivityType === 'purchased_material'
           ? 'purchased_goods'
           : 'purchased_electricity',
-      subType: subType || fuelType || materialType || doc.extractedData?.subType || 'grid',
+      subType: subType || fuelType || materialType || doc.extractedData?.subType || (resolvedActivityType === 'electricity' ? 'grid' : ''),
       fuelType: fuelType || doc.extractedData?.fuelType || null,
       materialType: materialType || doc.extractedData?.materialType || null,
       supplierName: supplierName || doc.extractedData?.supplierName || null,
-      invoiceNumber: invoiceNumber || doc.extractedData?.invoiceNumber || null,
-      quantity: Number(quantity),
+      invoiceNumber: resolvedInvoiceNo || null,
+      quantity: numericQty,
       unit: unit || doc.extractedData?.unit || 'kWh',
       reportingPeriodKey: period,
       cost: { amount: Number(amount ?? doc.extractedData?.amount ?? 0), currency: 'INR' },

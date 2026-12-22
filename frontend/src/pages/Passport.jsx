@@ -48,7 +48,7 @@ export default function Passport() {
     );
   }
 
-  const { summary, dataQuality, activityRows, roadmap, disclosures } = passport;
+  const { summary, dataQuality, activityRows, evidenceDocuments, ukSecondaryFactors, roadmap, disclosures } = passport;
 
   return (
     <div className="min-h-screen bg-slate-50 py-8 px-4">
@@ -80,6 +80,26 @@ export default function Passport() {
             {passport.expiresAt && <span>Link expires: {new Date(passport.expiresAt).toLocaleDateString()}</span>}
           </div>
         </div>
+
+        {/* Unverified / UK Secondary Factor Notices */}
+        {(passport.hasUnverifiedFactors || ukSecondaryFactors?.length > 0) && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs space-y-1">
+            {passport.hasUnverifiedFactors && (
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Unverified Factors Applied:</strong> One or more activities in this period use{' '}
+                  <code>Unverified factor - source pending</code> emission factors and are flagged in the ledger below.
+                </span>
+              </div>
+            )}
+            {ukSecondaryFactors?.length > 0 && (
+              <div className="text-amber-800 pl-6">
+                <strong>UK Secondary Factor Proxy:</strong> Liquid fuel rows use UK DESNZ 2026 secondary factors rather than India-specific factors.
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Summary KPIs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -147,9 +167,22 @@ export default function Passport() {
                       {r.status === 'calculated' ? `${r.factorValue} ${r.factorUnit}` : r.status}
                     </td>
                     <td className="px-4 py-2.5">
-                      {r.status === 'calculated'
-                        ? `${r.factorSourceName} (v${r.factorVersion})${r.unverifiedFactor || r.sourceStatus === 'TODO_VERIFY' ? ' · Unverified factor' : ''}${r.markedIllustrative ? ' *' : ''}`
-                        : r.errorMessage || 'Excluded'}
+                      {r.status === 'calculated' ? (
+                        <span className="inline-flex flex-wrap items-center gap-1.5">
+                          <span>
+                            {r.factorSourceName} (v{r.factorVersion}
+                            {r.factorRegion === 'UK' ? ' · UK secondary factor' : ''})
+                            {r.markedIllustrative ? ' *' : ''}
+                          </span>
+                          {(r.unverifiedFactor || r.sourceStatus === 'TODO_VERIFY') && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                              Unverified - source pending
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        r.errorMessage || 'Excluded'
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right font-semibold whitespace-nowrap">
                       {r.status === 'calculated' ? `${Number(r.emissionsKg).toLocaleString()}${r.markedIllustrative ? ' *' : ''}` : 'Excluded'}
@@ -161,10 +194,28 @@ export default function Passport() {
           </div>
           {passport.hasIllustrativeFactor && (
             <div className="px-4 py-2 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800">
-              * Indicates a factor marked TODO_VERIFY, an estimated secondary factor, or a factor year mismatch fallback.
+              * Indicates a factor marked Unverified factor - source pending, an estimated secondary factor, or a factor year mismatch fallback.
             </div>
           )}
         </div>
+
+        {/* Supporting Evidence */}
+        {evidenceDocuments?.some((ev) => ev.sourceType === 'document' || ev.invoiceNumber) && (
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-2">
+            <h2 className="text-sm font-semibold text-slate-900">Supporting Evidence & Invoices</h2>
+            <ul className="space-y-1 text-xs text-slate-600">
+              {evidenceDocuments
+                .filter((ev) => ev.sourceType === 'document' || ev.invoiceNumber)
+                .map((ev, idx) => (
+                  <li key={`${ev.activityId}-${idx}`}>
+                    • <strong>{ev.originalName || ev.category}</strong>
+                    {ev.invoiceNumber ? ` · Invoice #${ev.invoiceNumber}` : ''}
+                    {ev.supplierName ? ` · ${ev.supplierName}` : ''} ({ev.verificationLabel || (ev.verificationStatus === 'verified' ? 'confirmed by user' : ev.verificationStatus)})
+                  </li>
+                ))}
+            </ul>
+          </div>
+        )}
 
         {/* Roadmap */}
         {roadmap?.items?.length > 0 && (
@@ -172,13 +223,18 @@ export default function Passport() {
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Decarbonization Roadmap ({passport.reportingPeriod})</h2>
               <p className="text-xs text-slate-500">
-                Assumptions Status: <strong>{roadmap.assumptionsStatus}</strong> · {roadmap.disclaimer}
+                Assumptions Status: <strong>{roadmap.assumptionsStatus}</strong> · Projected unless marked implemented · {roadmap.disclaimer}
               </p>
             </div>
             <div className="space-y-2">
               {roadmap.items.map((rec) => (
                 <div key={rec.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1">
-                  <div className="font-semibold text-slate-900">{rec.title}</div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-slate-900">{rec.title}</div>
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-semibold uppercase text-slate-700">
+                      {String(rec.status || 'suggested').replace('_', ' ')}
+                    </span>
+                  </div>
                   <div className="text-slate-600">
                     CAPEX: ₹{rec.estimatedInvestment.toLocaleString()} · Savings: ₹{rec.annualCostSavings.toLocaleString()}/yr ·
                     CO₂ Cut: {rec.annualEmissionReduction.toLocaleString()} kg/yr · Payback: {rec.paybackMonths} mo

@@ -67,6 +67,9 @@ router.get('/preview', async (req, res, next) => {
       coveredCategories: data.coveredCategories,
       factorSnapshots: data.factorSnapshots,
       hasIllustrativeFactor: data.hasIllustrativeFactor,
+      hasUnverifiedFactors: data.hasUnverifiedFactors,
+      ukSecondaryFactors: data.ukSecondaryFactors,
+      evidenceDocuments: data.evidenceDocuments,
       activityRows: data.activityRows,
       dataQuality: data.dataQuality,
       roadmap: {

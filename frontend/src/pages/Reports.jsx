@@ -25,6 +25,7 @@ export default function Reports() {
   const [reports, setReports] = useState([]);
   const [sharesByReport, setSharesByReport] = useState({});
   const [busy, setBusy] = useState(false);
+  const [regeneratedMsg, setRegeneratedMsg] = useState('');
 
   useEffect(() => {
     setPeriod(selectedPeriod);
@@ -72,10 +73,18 @@ export default function Reports() {
 
   const handleGenerate = async () => {
     setBusy(true);
+    setRegeneratedMsg('');
     try {
-      await api.post('/reports/generate', { period });
+      const { data: generated } = await api.post('/reports/generate', { period });
+      if (generated) {
+        setReports((prev) => [
+          generated,
+          ...prev.filter((item) => item.reportingPeriod !== generated.reportingPeriod && item._id !== generated._id),
+        ]);
+      }
       await loadReports();
       await loadPreview(period);
+      setRegeneratedMsg('Passport regenerated');
     } finally {
       setBusy(false);
     }
@@ -132,6 +141,9 @@ export default function Reports() {
             <PlusCircle className="w-4 h-4" />
             {busy ? 'Generating PDF...' : `Generate Passport (${period})`}
           </button>
+          {regeneratedMsg && (
+            <span className="text-xs font-medium text-emerald-700">{regeneratedMsg}</span>
+          )}
         </div>
       </div>
 
@@ -193,6 +205,37 @@ export default function Reports() {
             <div className="text-xs text-slate-600">
               <strong>Roadmap ({preview.roadmap.assumptionsStatus}):</strong>{' '}
               {preview.roadmap.items.map((r) => r.title).join('; ')} — <em>{preview.roadmap.disclaimer}</em>
+            </div>
+          )}
+
+          {(preview.hasUnverifiedFactors || preview.factorSnapshots?.length > 0) && (
+            <div
+              className={`rounded-lg p-3 border text-xs space-y-1.5 ${
+                preview.hasUnverifiedFactors
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div className="font-semibold">
+                Emission Factor Verification Status{' '}
+                {preview.hasUnverifiedFactors
+                  ? '— Contains unverified (Unverified - source pending) factors'
+                  : '— All applied factors source checked'}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(preview.factorSnapshots || []).map((s, idx) => (
+                  <span
+                    key={`${s.code}-${idx}`}
+                    className={`px-2 py-0.5 rounded border text-[11px] ${
+                      s.unverified || s.verificationStatus === 'TODO_VERIFY'
+                        ? 'bg-amber-100 text-amber-900 border-amber-300 font-semibold'
+                        : 'bg-white text-slate-700 border-slate-300'
+                    }`}
+                  >
+                    {s.code} ({s.region || 'Global'}): {s.unverified ? 'Unverified - source pending' : 'Source checked'}
+                  </span>
+                ))}
+              </div>
             </div>
           )}
         </div>

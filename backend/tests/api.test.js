@@ -292,7 +292,7 @@ describe('EcoLedger Backend API Integration Tests', () => {
     const demoRep = await generateCarbonReportPdf({ organizationId: orgId, userId: demo.body.user.id, period: '2026-11' });
     assert.ok(fs.existsSync(demoRep.filePath));
     fs.unlinkSync(demoRep.filePath);
-    assert.ok(demoRep.disclosures.some((d) => d.includes('TODO_VERIFY')));
+    assert.ok(demoRep.disclosures.some((d) => d.includes('Unverified factor - source pending')));
   });
 
   it('Factor Versioning: seedEmissionFactors supersedes changed factors and preserves old versions', async () => {
@@ -838,9 +838,9 @@ describe('EcoLedger Backend API Integration Tests', () => {
     fs.unlinkSync(defRepRes.body.filePath);
     assert.match(defPdfText, /Supplier Carbon Passport/);
     assert.match(defPdfText, /1,785 kg CO2e/);
-    assert.match(defPdfText, /TODO_VERIFY/);
-    assert.match(defPdfText, /Unverified factor/);
-    assert.match(defPdfText, /\* Indicates a factor marked TODO_VERIFY/);
+    assert.match(defPdfText, /Unverified factor - source pending/);
+    assert.ok(!defPdfText.includes('TODO_VERIFY'));
+    assert.match(defPdfText, /\* Indicates a factor marked Unverified factor - source pending/);
 
     // Regenerating the same period supersedes the old passport and keeps only 1 active passport per period
     const regenRes = await request(app)
@@ -1507,5 +1507,549 @@ describe('EcoLedger Backend API Integration Tests', () => {
       fs.readFileSync(path.join(__dirname, '..', 'nodemon.json'), 'utf-8')
     );
     assert.deepEqual(nodemonCfg.watch, ['src']);
+  });
+
+  it('Factor Audit & Transparency: verified vs TODO_VERIFY flags, unit conversions, mixed scopes, and FACTOR_AUDIT.md', async () => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const seedFactors = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'seed', 'emission-factors.json'), 'utf-8')
+    );
+    assert.equal(seedFactors.length, 11);
+
+    const verifiedCodes = ['IN_GRID_ELECTRICITY_2026', 'IN_DIESEL_COMBUSTION_2026', 'IN_PETROL_COMBUSTION_2026'];
+    for (const f of seedFactors) {
+      if (verifiedCodes.includes(f.code)) {
+        assert.equal(f.sourceStatus, 'verified');
+        assert.equal(f.verificationStatus, 'verified');
+      } else {
+        assert.equal(f.sourceStatus, 'TODO_VERIFY');
+        assert.equal(f.verificationStatus, 'TODO_VERIFY');
+      }
+    }
+
+    const auditMd = fs.readFileSync(path.join(repoRoot, 'docs', 'FACTOR_AUDIT.md'), 'utf-8');
+    const auditRows = auditMd
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('| `'));
+    assert.equal(auditRows.length, 11);
+    for (const f of seedFactors) {
+      assert.ok(auditMd.includes(`\`${f.code}\``), `Missing ${f.code} in FACTOR_AUDIT.md`);
+    }
+    const verifiedAuditRows = auditRows.filter((line) => line.includes('| `VERIFIED` |'));
+    const todoAuditRows = auditRows.filter((line) => line.includes('| `TODO_VERIFY` |'));
+    assert.equal(verifiedAuditRows.length, 3);
+    assert.equal(todoAuditRows.length, 8);
+
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Audit Tester',
+      email: 'audit-tester@example.com',
+      password: 'Password123!',
+      companyName: 'Audit Precision Works',
+    });
+    assert.equal(reg.status, 201);
+    const token = reg.body.accessToken;
+    const orgId = reg.body.organization._id;
+    const userId = reg.body.user.id;
+
+    // 1 MWh electricity (verified, 0.675 * 1000 = 675 kg Scope 2)
+    const elecRes = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        activityType: 'electricity',
+        quantity: 1,
+        unit: 'MWh',
+        reportingPeriodKey: '2026-08',
+      });
+    assert.equal(elecRes.status, 201);
+
+    // 0.2 kL diesel (verified, 200 L * 2.66155 = 532.31 kg Scope 1)
+    const dieselRes = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        activityType: 'fuel',
+        subType: 'diesel',
+        quantity: 0.2,
+        unit: 'kL',
+        reportingPeriodKey: '2026-08',
+      });
+    assert.equal(dieselRes.status, 201);
+
+    // 1 tonne plastic (TODO_VERIFY, 1000 kg * 3.10 = 3100 kg Scope 3)
+    const plasticRes = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        activityType: 'purchased_material',
+        subType: 'plastic',
+        quantity: 1,
+        unit: 'tonne',
+        reportingPeriodKey: '2026-08',
+      });
+    assert.equal(plasticRes.status, 201);
+
+    // Missing factor for unknown material must NOT silently return zero; must become incomplete_missing_factor
+    const missingAct = await Activity.create({
+      organizationId: orgId,
+      activityType: 'purchased_material',
+      category: 'purchased_goods',
+      materialType: 'titanium',
+      subType: 'titanium',
+      quantity: 100,
+      unit: 'kg',
+      reportingPeriodKey: '2026-08',
+      verificationStatus: 'verified',
+      createdBy: userId,
+    });
+    await recalculatePeriod(orgId, '2026-08', { recalculate: true, fallbackToLocal: true });
+
+    const actsList = await request(app)
+      .get('/api/v1/activities?period=2026-08')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(actsList.status, 200);
+    const elecAct = actsList.body.find((a) => a.activityType === 'electricity');
+    const dieselAct = actsList.body.find((a) => a.subType === 'diesel');
+    const plasticAct = actsList.body.find((a) => a.subType === 'plastic');
+    assert.equal(elecAct.calculation.emissions.value, 675);
+    assert.equal(elecAct.calculation.scope, 2);
+    assert.equal(elecAct.calculation.emissionFactor.verificationStatus, 'verified');
+    assert.equal(elecAct.calculation.emissionFactor.unverified, false);
+    assert.equal(dieselAct.calculation.emissions.value, 532.31);
+    assert.equal(dieselAct.calculation.scope, 1);
+    assert.equal(dieselAct.calculation.emissionFactor.verificationStatus, 'verified');
+    assert.equal(dieselAct.calculation.emissionFactor.unverified, false);
+    assert.equal(plasticAct.calculation.emissions.value, 3100);
+    assert.equal(plasticAct.calculation.scope, 3);
+    assert.equal(plasticAct.calculation.emissionFactor.verificationStatus, 'TODO_VERIFY');
+    assert.equal(plasticAct.calculation.emissionFactor.unverified, true);
+
+    const missingCalc = await Calculation.findOne({ activityId: missingAct._id }).lean();
+    assert.equal(missingCalc.status, 'incomplete_missing_factor');
+
+    // Dashboard summary flags unverified factors and reports exact Scope 1/2/3 totals
+    const sumRes = await request(app)
+      .get('/api/v1/calculations/summary?period=2026-08')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(sumRes.status, 200);
+    assert.equal(sumRes.body.scope1, 532.31);
+    assert.equal(sumRes.body.scope2, 675);
+    assert.equal(sumRes.body.scope3, 3100);
+    assert.equal(sumRes.body.total, 4307.31);
+    assert.equal(sumRes.body.incompleteCount, 1);
+    assert.equal(sumRes.body.hasUnverifiedFactors, true);
+    assert.deepEqual(sumRes.body.unverifiedFactorCodes, ['MAT_PLASTIC_AVG_2026']);
+
+    const plasticHotspot = sumRes.body.hotspots.find((h) => h.activityType === 'purchased_material');
+    const elecHotspot = sumRes.body.hotspots.find((h) => h.activityType === 'electricity');
+    assert.equal(plasticHotspot.unverified, true);
+    assert.equal(elecHotspot.unverified, false);
+
+    // Preview, PDF, and public Passport reflect verified vs TODO_VERIFY flags
+    const previewRes = await request(app)
+      .get('/api/v1/reports/preview?period=2026-08')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(previewRes.status, 200);
+    assert.equal(previewRes.body.hasUnverifiedFactors, true);
+    const prevPlastic = previewRes.body.factorSnapshots.find((s) => s.code === 'MAT_PLASTIC_AVG_2026');
+    const prevGrid = previewRes.body.factorSnapshots.find((s) => s.code === 'IN_GRID_ELECTRICITY_2026');
+    assert.equal(prevPlastic.verificationStatus, 'TODO_VERIFY');
+    assert.equal(prevPlastic.unverified, true);
+    assert.equal(prevGrid.verificationStatus, 'verified');
+    assert.equal(prevGrid.unverified, false);
+
+    const genRes = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-08' });
+    assert.equal(genRes.status, 201);
+    const pdfText = extractPdfText(genRes.body.filePath);
+    fs.unlinkSync(genRes.body.filePath);
+    assert.match(pdfText, /CEA CO2 Baseline Database v22\.0/);
+    assert.match(pdfText, /UK Government GHG Conversion Factors 2026/);
+    assert.match(pdfText, /Unverified factor - source pending/);
+    assert.ok(!pdfText.includes('TODO_VERIFY'));
+
+    const shareRes = await request(app)
+      .post(`/api/v1/reports/${genRes.body._id}/share`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(shareRes.status, 201);
+    const passRes = await request(app).get(`/api/v1/passport/${shareRes.body.token}`);
+    assert.equal(passRes.status, 200);
+    assert.equal(passRes.body.hasUnverifiedFactors, true);
+    assert.equal(passRes.body.factorSnapshots.find((s) => s.code === 'IN_DIESEL_COMBUSTION_2026').unverified, false);
+    assert.equal(passRes.body.factorSnapshots.find((s) => s.code === 'MAT_PLASTIC_AVG_2026').unverified, true);
+  });
+
+  it('Implementation Consistency: FACTOR_AUDIT matches seed/emission-factors.json, UK secondary labels, and consistent per-activity unverified flagging', async () => {
+    const repoRoot = path.join(__dirname, '..', '..');
+    const seedFactors = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'seed', 'emission-factors.json'), 'utf-8')
+    );
+    const auditMd = fs.readFileSync(path.join(repoRoot, 'docs', 'FACTOR_AUDIT.md'), 'utf-8');
+    const auditRows = auditMd.split(/\r?\n/).filter((line) => line.startsWith('| `'));
+    assert.equal(seedFactors.length, 11);
+    assert.equal(auditRows.length, 11);
+
+    // 1. Compare every factor in FACTOR_AUDIT.md against seed/emission-factors.json (value, unit, scope, year, source, status)
+    for (const f of seedFactors) {
+      const row = auditRows.find((line) => line.startsWith(`| \`${f.code}\` |`));
+      assert.ok(row, `Expected audit table row for ${f.code}`);
+      const cols = row.split('|').slice(1, -1).map((c) => c.trim());
+      assert.equal(cols.length, 11, `Expected 11 columns for ${f.code}`);
+      const valStr = cols[2].replace(/`/g, '');
+      const unitStr = cols[3].replace(/`/g, '');
+      const scopeNum = Number(cols[4]);
+      const yearStr = cols[8];
+      const statusStr = cols[10].replace(/`/g, '');
+
+      assert.equal(Number(valStr), Number(f.value), `Value mismatch for ${f.code}`);
+      assert.equal(unitStr, f.unit, `Unit mismatch for ${f.code}`);
+      assert.equal(scopeNum, f.scope, `Scope mismatch for ${f.code}`);
+      assert.ok(yearStr.includes(String(f.reportingYear)), `Year mismatch for ${f.code}`);
+
+      if (f.sourceStatus === 'verified') {
+        assert.equal(f.verificationStatus, 'verified');
+        assert.equal(statusStr, 'VERIFIED');
+      } else {
+        assert.equal(f.sourceStatus, 'TODO_VERIFY');
+        assert.equal(f.verificationStatus, 'TODO_VERIFY');
+        assert.equal(statusStr, 'TODO_VERIFY');
+      }
+    }
+
+    // 2. Diesel & petrol from UK DESNZ must be clearly labelled as UK secondary factors, not India-specific
+    for (const ukCode of ['IN_DIESEL_COMBUSTION_2026', 'IN_PETROL_COMBUSTION_2026']) {
+      const seedUk = seedFactors.find((f) => f.code === ukCode);
+      assert.equal(seedUk.region, 'UK');
+      assert.match(seedUk.name, /UK Secondary Factor/i);
+      assert.match(seedUk.source.name, /UK secondary factor/i);
+      const auditUk = auditRows.find((line) => line.startsWith(`| \`${ukCode}\` |`));
+      assert.match(auditUk, /UK secondary factor/i);
+      assert.match(auditUk, /not India-specific/i);
+    }
+
+    // 3. seedEmissionFactors versions factor if region/name updates cleanly
+    await seedEmissionFactors([
+      {
+        code: 'TEST_REGION_FACTOR',
+        activityType: 'fuel',
+        category: 'stationary_combustion',
+        subType: 'test_oil',
+        name: 'Test Oil',
+        region: 'India',
+        value: 2.5,
+        unit: 'kgCO2e/litre',
+        expectedActivityUnit: 'litre',
+        scope: 1,
+        source: { name: 'Test Ref' },
+        sourceStatus: 'TODO_VERIFY',
+        verificationStatus: 'TODO_VERIFY',
+        reportingYear: 2026,
+        version: 1,
+      },
+    ]);
+    await seedEmissionFactors([
+      {
+        code: 'TEST_REGION_FACTOR',
+        activityType: 'fuel',
+        category: 'stationary_combustion',
+        subType: 'test_oil',
+        name: 'Test Oil (UK Secondary)',
+        region: 'UK',
+        value: 2.5,
+        unit: 'kgCO2e/litre',
+        expectedActivityUnit: 'litre',
+        scope: 1,
+        source: { name: 'Test Ref' },
+        sourceStatus: 'TODO_VERIFY',
+        verificationStatus: 'TODO_VERIFY',
+        reportingYear: 2026,
+        version: 1,
+      },
+    ]);
+    const regVersions = await EmissionFactor.find({ code: 'TEST_REGION_FACTOR' }).sort({ version: 1 }).lean();
+    assert.equal(regVersions.length, 2);
+    assert.equal(regVersions[0].status, 'superseded');
+    assert.equal(regVersions[1].status, 'active');
+    assert.equal(regVersions[1].region, 'UK');
+
+    // 4. End-to-end consistency across Dashboard summary/breakdown, single activity, Passport preview/link, and PDF
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Consistency Checker',
+      email: 'consistency@example.com',
+      password: 'Password123!',
+      companyName: 'Consistency Works Pvt Ltd',
+    });
+    assert.equal(reg.status, 201);
+    const token = reg.body.accessToken;
+    const orgId = reg.body.organization._id;
+
+    const actPayloads = [
+      { activityType: 'electricity', quantity: 1000, unit: 'kWh', reportingPeriodKey: '2026-07' }, // verified India grid
+      { activityType: 'fuel', subType: 'diesel', quantity: 100, unit: 'litre', reportingPeriodKey: '2026-07' }, // verified UK secondary
+      { activityType: 'fuel', subType: 'petrol', quantity: 50, unit: 'litre', reportingPeriodKey: '2026-07' }, // verified UK secondary
+      { activityType: 'fuel', subType: 'lpg', quantity: 20, unit: 'kg', reportingPeriodKey: '2026-07' }, // TODO_VERIFY
+      { activityType: 'purchased_material', subType: 'plastic', quantity: 100, unit: 'kg', reportingPeriodKey: '2026-07' }, // TODO_VERIFY
+    ];
+    const createdIds = {};
+    for (const p of actPayloads) {
+      const res = await request(app).post('/api/v1/activities').set('Authorization', `Bearer ${token}`).send(p);
+      assert.equal(res.status, 201);
+      createdIds[p.subType || 'grid'] = res.body.activity._id;
+    }
+    await recalculatePeriod(orgId, '2026-07', { recalculate: true, fallbackToLocal: true });
+
+    // Single activity endpoint preserves region + unverified flag consistently
+    const dieselOne = await request(app)
+      .get(`/api/v1/activities/${createdIds.diesel}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(dieselOne.status, 200);
+    assert.equal(dieselOne.body.calculation.emissionFactor.region, 'UK');
+    assert.equal(dieselOne.body.calculation.emissionFactor.unverified, false);
+
+    const lpgOne = await request(app)
+      .get(`/api/v1/activities/${createdIds.lpg}`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(lpgOne.status, 200);
+    assert.equal(lpgOne.body.calculation.dataQuality, 'estimated');
+    assert.equal(lpgOne.body.calculation.emissionFactor.verificationStatus, 'TODO_VERIFY');
+    assert.equal(lpgOne.body.calculation.emissionFactor.unverified, true);
+    assert.equal(dieselOne.body.calculation.dataQuality, 'activity_based');
+
+    // Dashboard summary & breakdown list EVERY activity using an unverified factor
+    const sumRes = await request(app)
+      .get('/api/v1/calculations/summary?period=2026-07')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(sumRes.status, 200);
+    assert.equal(sumRes.body.hasUnverifiedFactors, true);
+    assert.equal(sumRes.body.unverifiedCount, 2);
+    assert.deepEqual(sumRes.body.unverifiedFactorCodes.sort(), ['IN_LPG_COMBUSTION_2026', 'MAT_PLASTIC_AVG_2026']);
+    assert.equal(sumRes.body.unverifiedActivities.length, 2);
+    assert.ok(sumRes.body.unverifiedActivities.some((a) => a.activityId === createdIds.lpg && a.verificationStatus === 'TODO_VERIFY' && a.sourceName && a.sourceUrl));
+    assert.ok(sumRes.body.unverifiedActivities.some((a) => a.activityId === createdIds.plastic && a.verificationStatus === 'TODO_VERIFY' && a.sourceName && a.sourceUrl));
+    assert.ok(sumRes.body.hotspots.every((h) => h.sourceName && h.sourceUrl && h.region && h.factorCode));
+
+    const bdRes = await request(app)
+      .get('/api/v1/calculations/breakdown?period=2026-07')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(bdRes.status, 200);
+    assert.equal(bdRes.body.unverifiedCount, 2);
+    assert.equal(bdRes.body.unverifiedActivities.length, 2);
+
+    // Supplier Carbon Passport preview + public share + generated PDF flag unverified activities & show UK secondary source
+    const prevRes = await request(app)
+      .get('/api/v1/reports/preview?period=2026-07')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(prevRes.status, 200);
+    assert.equal(prevRes.body.hasUnverifiedFactors, true);
+    assert.equal(prevRes.body.activityRows.filter((r) => r.unverifiedFactor).length, 2);
+    assert.equal(prevRes.body.factorSnapshots.find((s) => s.code === 'IN_DIESEL_COMBUSTION_2026').region, 'UK');
+    assert.ok(prevRes.body.factorSnapshots.find((s) => s.code === 'IN_DIESEL_COMBUSTION_2026').sourceUrl);
+    assert.equal(prevRes.body.factorSnapshots.find((s) => s.code === 'IN_PETROL_COMBUSTION_2026').region, 'UK');
+
+    const pdfRes = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-07' });
+    assert.equal(pdfRes.status, 201);
+    const pdfText = extractPdfText(pdfRes.body.filePath);
+    fs.unlinkSync(pdfRes.body.filePath);
+    assert.match(pdfText, /UK secondary factor/);
+    assert.match(pdfText, /IN_LPG_COMBUSTION_2026/);
+    assert.match(pdfText, /MAT_PLASTIC_AVG_2026/);
+    assert.match(pdfText, /Unverified factor - source pending/);
+
+    const shareRes = await request(app)
+      .post(`/api/v1/reports/${pdfRes.body._id}/share`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(shareRes.status, 201);
+    const passRes = await request(app).get(`/api/v1/passport/${shareRes.body.token}`);
+    assert.equal(passRes.status, 200);
+    assert.equal(passRes.body.hasUnverifiedFactors, true);
+    assert.equal(passRes.body.activityRows.filter((r) => r.unverifiedFactor).length, 2);
+    assert.equal(passRes.body.factorSnapshots.find((s) => s.code === 'IN_DIESEL_COMBUSTION_2026').region, 'UK');
+  });
+
+  it('Passport PDF layout, dates, and buyer wording: <= 3 pages for 5 records + 5 roadmap items, April dates, and confirmed-by-user wording', async () => {
+    const Document = require('../src/models/Document');
+
+    const reg = await request(app).post('/api/v1/auth/register').send({
+      name: 'Passport Layout Tester',
+      email: 'layout-tester@example.com',
+      password: 'Password123!',
+      companyName: 'Layout Precision Ltd',
+    });
+    assert.equal(reg.status, 201);
+    const token = reg.body.accessToken;
+    const orgId = reg.body.organization._id;
+    const userId = reg.body.user.id;
+
+    // Upload & confirm 1 electricity invoice with explicit April 2026 invoice date, plus 4 manual April records (5 total)
+    const docRec = await Document.create({
+      organizationId: orgId,
+      documentType: 'electricity_bill',
+      file: {
+        originalName: 'april-power-bill.pdf',
+        storageKey: 'april-power-bill.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1200,
+        fileHash: 'hash-april-1',
+      },
+      processingStatus: 'completed',
+      verificationStatus: 'pending',
+      extractedData: {
+        documentType: 'electricity_bill',
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 2000,
+        unit: 'kWh',
+        date: '2026-04-14',
+        billingMonth: '2026-04',
+        supplierName: 'HPSEB',
+        invoiceNumber: 'APR-2026-01',
+      },
+      uploadedBy: userId,
+    });
+
+    const confDoc = await request(app)
+      .patch(`/api/v1/documents/${docRec._id}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 2000,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-04',
+        supplierName: 'HPSEB',
+        invoiceNumber: 'APR-2026-01',
+      });
+    assert.equal(confDoc.status, 200);
+
+    const manualPayloads = [
+      { activityType: 'fuel', subType: 'diesel', quantity: 150, unit: 'litre', reportingPeriodKey: '2026-04' },
+      { activityType: 'fuel', subType: 'lpg', quantity: 40, unit: 'kg', reportingPeriodKey: '2026-04' },
+      { activityType: 'purchased_material', subType: 'steel', quantity: 500, unit: 'kg', reportingPeriodKey: '2026-04' },
+      { activityType: 'purchased_material', subType: 'plastic', quantity: 200, unit: 'kg', reportingPeriodKey: '2026-04' },
+    ];
+    for (const p of manualPayloads) {
+      const r = await request(app).post('/api/v1/activities').set('Authorization', `Bearer ${token}`).send(p);
+      assert.equal(r.status, 201);
+    }
+    await recalculatePeriod(orgId, '2026-04', { recalculate: true, fallbackToLocal: true });
+
+    // 5 roadmap items
+    for (let i = 1; i <= 5; i++) {
+      await Recommendation.create({
+        organizationId: orgId,
+        code: `ACTION_${i}`,
+        title: `Efficiency Measure ${i} for Manufacturing Plant`,
+        category: 'energy_efficiency',
+        estimatedInvestment: 20000 * i,
+        annualCostSavings: 12000 * i,
+        annualEmissionReduction: 800 * i,
+        paybackMonths: 20,
+        priorityScore: 90 - i,
+        status: i === 1 ? 'implemented' : 'suggested',
+        reportingPeriod: '2026-04',
+        assumptionsStatus: 'unverified',
+        ranges: {
+          capex: { p10: 18000 * i, p50: 20000 * i, p90: 24000 * i },
+          annualSaving: { p10: 9000 * i, p50: 12000 * i, p90: 15000 * i },
+          annualCo2: { p10: 600 * i, p50: 800 * i, p90: 1000 * i },
+          paybackMonths: { p10: 14, p50: 20, p90: 28 },
+        },
+      });
+    }
+
+    const genRes = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-04' });
+    assert.equal(genRes.status, 201);
+    const pdfText = extractPdfText(genRes.body.filePath);
+    fs.unlinkSync(genRes.body.filePath);
+
+    // 1. Page count <= 3 (fixes narrow-column overflow bug)
+    const pageMatch = pdfText.match(/Page 1 of (\d+)/);
+    assert.ok(pageMatch, `Expected footer page count in: ${pdfText.slice(-300)}`);
+    const pageCount = Number(pageMatch[1]);
+    assert.ok(pageCount <= 3, `Expected <= 3 pages for 5 records + 5 roadmap items, got ${pageCount}`);
+
+    // 2. Invoice date & fallback first-of-month (never generation date 2026-12-xx for April 2026)
+    const compact = pdfText.replace(/\s+/g, ' ');
+    assert.ok(compact.includes('2026-04-14'));
+    assert.ok(compact.includes('2026-04-01'));
+    assert.match(compact, /invoice date not found/i);
+
+    // 3. Buyer-facing wording & no literal TODO_VERIFY
+    assert.ok(compact.includes('covers only records confirmed by the user'));
+    assert.ok(compact.includes('[confirmed by user]'));
+    assert.ok(!compact.includes('[verified]'));
+    assert.ok(compact.includes('Unverified factor - source pending'));
+    assert.ok(!compact.includes('TODO_VERIFY'));
+
+    // 4. Dynamic source refs [A], [B], [C]... & Read-this-first conditional caveats
+    assert.ok(compact.includes('Read this first'));
+    assert.ok(compact.includes('Where the emissions come from'));
+    assert.ok(compact.includes('Emission factor sources'));
+    assert.ok(compact.includes('[A]') && compact.includes('[B]') && compact.includes('[C]'));
+    assert.ok(compact.includes('DESNZ 2026'));
+
+    // Conditional caveats: a period with only grid electricity must NOT show UK diesel or unverified factor caveats
+    const cleanElecOnly = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ activityType: 'electricity', quantity: 1000, unit: 'kWh', reportingPeriodKey: '2026-03' });
+    assert.equal(cleanElecOnly.status, 201);
+    await recalculatePeriod(orgId, '2026-03', { recalculate: true, fallbackToLocal: true });
+    const marGen = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-03' });
+    assert.equal(marGen.status, 201);
+    const marPdfText = extractPdfText(marGen.body.filePath);
+    fs.unlinkSync(marGen.body.filePath);
+    assert.ok(marPdfText.includes('[A]'));
+    assert.ok(!marPdfText.includes('[B]'));
+    assert.ok(!marPdfText.includes('DESNZ 2026'));
+    assert.ok(!marPdfText.includes('pending verification'));
+
+    // Grouped identical sources (virgin steel + recycled steel share one [C] ref) & multi-page ledger header repeat
+    const longActs = [
+      { activityType: 'purchased_material', subType: 'steel', quantity: 100, unit: 'kg', reportingPeriodKey: '2026-02' },
+      { activityType: 'purchased_material', subType: 'recycled_steel', quantity: 100, unit: 'kg', reportingPeriodKey: '2026-02' },
+    ];
+    for (let k = 0; k < 24; k++) {
+      longActs.push({ activityType: 'electricity', quantity: 10 + k, unit: 'kWh', reportingPeriodKey: '2026-02' });
+    }
+    for (const a of longActs) {
+      const r = await request(app).post('/api/v1/activities').set('Authorization', `Bearer ${token}`).send(a);
+      assert.equal(r.status, 201);
+    }
+    await recalculatePeriod(orgId, '2026-02', { recalculate: true, fallbackToLocal: true });
+    const febGen = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ period: '2026-02' });
+    assert.equal(febGen.status, 201);
+    const febPdfText = extractPdfText(febGen.body.filePath);
+    fs.unlinkSync(febGen.body.filePath);
+    // Repeated ledger header on page break
+    assert.ok((febPdfText.match(/Factor status/g) || []).length >= 2);
+    // Virgin steel and Recycled steel share [A], Grid electricity gets [B], no [C]
+    assert.ok(febPdfText.includes('[A]') && febPdfText.includes('[B]') && !febPdfText.includes('[C]'));
+
+    // Internal field values stay intact on API JSON & share endpoint
+    const shareRes = await request(app)
+      .post(`/api/v1/reports/${genRes.body._id}/share`)
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(shareRes.status, 201);
+    const passRes = await request(app).get(`/api/v1/passport/${shareRes.body.token}`);
+    assert.equal(passRes.status, 200);
+    assert.ok(passRes.body.activityRows.some((r) => r.date === '2026-04-14' && r.dateNote === null));
+    assert.ok(passRes.body.activityRows.some((r) => r.date === '2026-04-01 (invoice date not found)' && r.dateNote === 'invoice date not found'));
+    assert.ok(passRes.body.factorSnapshots.some((s) => s.verificationStatus === 'TODO_VERIFY'));
+    assert.ok(passRes.body.disclosures.every((d) => !d.includes('TODO_VERIFY')));
   });
 });

@@ -155,11 +155,13 @@ export default function Activities() {
       setUploadedDoc(processed);
 
       const ext = processed.extractedData || {};
+      const extType = ext.activityType || 'electricity';
+      const defaultSubType = ACTIVITY_PRESETS[extType]?.subTypes?.[0]?.value || '';
       setVerifyForm({
-        activityType: ext.activityType || 'electricity',
-        subType: ext.subType || ext.fuelType || ext.materialType || 'grid',
+        activityType: extType,
+        subType: ext.subType || ext.fuelType || ext.materialType || defaultSubType,
         quantity: ext.quantity ?? '',
-        unit: ext.unit || 'kWh',
+        unit: ext.unit || ACTIVITY_PRESETS[extType]?.units?.[0] || 'kWh',
         reportingPeriodKey: ext.billingMonth || selectedPeriod,
         amount: ext.amount ?? '',
         supplierName: ext.supplierName || '',
@@ -195,6 +197,25 @@ export default function Activities() {
       fetchActivities();
     } catch (err) {
       setBanner({ type: 'error', text: err.response?.data?.error || 'Confirmation failed' });
+    }
+  };
+
+  const handleRejectExtracted = async () => {
+    if (!uploadedDoc) return;
+    setBanner(null);
+    try {
+      await api.patch(`/documents/${uploadedDoc._id}/reject`, {
+        reason: 'Rejected during invoice review',
+      });
+      setBanner({
+        type: 'error',
+        text: 'Document rejected and recorded in Uploaded Documents audit trail.',
+      });
+      setUploadedDoc(null);
+      setVerifyForm(null);
+      setSelectedFile(null);
+    } catch (err) {
+      setBanner({ type: 'error', text: err.response?.data?.error || 'Could not reject document' });
     }
   };
 
@@ -381,11 +402,11 @@ export default function Activities() {
               <form onSubmit={handleUploadAndExtract} className="flex flex-col sm:flex-row gap-4 items-start sm:items-end">
                 <div className="flex-1 w-full">
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Select Electricity Bill, Fuel Invoice, or Raw Material Invoice (PDF / PNG / JPG / TXT)
+                    Select Electricity Bill, Fuel Invoice, or Raw Material Invoice (PDF / PNG / JPG / CSV)
                   </label>
                   <input
                     type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv"
+                    accept=".pdf,.png,.jpg,.jpeg,.csv"
                     onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                     className="block w-full text-sm text-slate-600 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-50 file:text-emerald-700 hover:file:bg-emerald-100 border border-slate-300 rounded-lg p-1.5"
                   />
@@ -535,6 +556,13 @@ export default function Activities() {
                   )}
 
                   <div className="flex justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={handleRejectExtracted}
+                      className="px-4 py-2 text-xs font-medium text-red-700 hover:text-red-900 border border-red-200 rounded-lg bg-white"
+                    >
+                      Reject Document
+                    </button>
                     <button
                       type="button"
                       onClick={() => {

@@ -9,7 +9,7 @@ const {
   getSummaryForPeriod,
   runCalculations,
 } = require('../services/calculationService');
-const { parsePeriodParam } = require('../utils/validation');
+const { parsePeriodParam, parseYearParam } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
@@ -32,7 +32,10 @@ router.post('/run', requireRole('owner', 'manager'), async (req, res, next) => {
 router.get('/summary', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
-    const summary = await getSummaryForPeriod(req.organizationId, period || undefined);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json(summary);
   } catch (err) {
     next(err);
@@ -42,7 +45,10 @@ router.get('/summary', async (req, res, next) => {
 router.get('/breakdown', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
-    const summary = await getSummaryForPeriod(req.organizationId, period || undefined);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json({
       period: summary.period,
       scope1: summary.scope1,
@@ -52,7 +58,9 @@ router.get('/breakdown', async (req, res, next) => {
       scopeShares: summary.scopeShares,
       hotspots: summary.hotspots,
       hasUnverifiedFactors: summary.hasUnverifiedFactors,
+      unverifiedCount: summary.unverifiedCount,
       unverifiedFactorCodes: summary.unverifiedFactorCodes,
+      unverifiedActivities: summary.unverifiedActivities,
       byMaterial: summary.byMaterial,
       byFuel: summary.byFuel,
     });
@@ -110,7 +118,10 @@ router.get('/trends', async (req, res, next) => {
 router.get('/intensity', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
-    const summary = await getSummaryForPeriod(req.organizationId, period || undefined);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json({
       period: summary.period,
       totalEmissionsKg: summary.total,

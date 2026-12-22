@@ -86,11 +86,20 @@ export default function Documents() {
                         <span className="text-slate-400">Not extracted</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs capitalize">{d.processingStatus}</td>
+                    <td className="px-4 py-3 text-xs capitalize">
+                      {d.processingStatus}
+                      {d.errorMessage && (
+                        <div className="text-[11px] text-red-700 normal-case mt-0.5">{d.errorMessage}</div>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       {d.verificationStatus === 'verified' ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
-                          <CheckCircle2 className="w-3 h-3" /> Verified
+                          <CheckCircle2 className="w-3 h-3" /> Confirmed
+                        </span>
+                      ) : d.verificationStatus === 'rejected' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
+                          <AlertTriangle className="w-3 h-3" /> Rejected
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">

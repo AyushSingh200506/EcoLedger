@@ -1,6 +1,7 @@
 const fs = require('fs');
 const http = require('node:http');
 const path = require('path');
+const zlib = require('node:zlib');
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const request = require('supertest');
@@ -545,5 +546,290 @@ describe('EcoLedger End-to-End Regression Flow Tests', () => {
     assert.ok(!sentIds.includes(String(oldRec._id)));
     assert.ok(!sentIds.includes(String(implRec._id)));
     assert.ok(!sentIds.includes(String(dismRec._id)));
+  });
+
+  it('end-to-end functional audit: auth/org isolation, document reject & replay guard, CRUD, annual totals, evidence & UK proxy warnings', async () => {
+    const extractPdfText = (filePath) => {
+      const buf = fs.readFileSync(filePath);
+      const raw = buf.toString('latin1');
+      const chunks = [];
+      const regex = /<<[\s\S]*?\/Length\s+(\d+)[\s\S]*?>>\r?\nstream\r?\n/g;
+      let match;
+      while ((match = regex.exec(raw)) !== null) {
+        const len = Number(match[1]);
+        const start = match.index + match[0].length;
+        const slice = buf.subarray(start, start + len);
+        let decoded = '';
+        try {
+          decoded = zlib.inflateSync(slice).toString('latin1');
+        } catch {
+          decoded = slice.toString('latin1');
+        }
+        const tj = decoded.match(/\[[^\]]*\]\s*TJ|\((?:\\.|[^\\()])*\)\s*Tj|<[0-9a-fA-F\s]+>\s*Tj/g) || [];
+        for (const op of tj) {
+          const inner = op.match(/\((?:\\.|[^\\()])*\)|<[0-9a-fA-F\s]+>/g) || [];
+          const txt = inner
+            .map((tok) =>
+              tok.startsWith('<')
+                ? Buffer.from(tok.slice(1, -1).replace(/\s+/g, ''), 'hex').toString('latin1')
+                : tok.slice(1, -1).replace(/\\([()\\])/g, '$1')
+            )
+            .join('');
+          if (txt) chunks.push(txt);
+        }
+        regex.lastIndex = start + len;
+      }
+      return chunks.join(' ').replace(/\s+/g, ' ').trim();
+    };
+
+    // 1. Register two isolated organizations & test auth protections
+    const unauth = await request(app).get('/api/v1/calculations/summary');
+    assert.equal(unauth.status, 401);
+
+    const orgARes = await request(app).post('/api/v1/auth/register').send({
+      name: 'Audit Owner A',
+      email: 'audit-owner-a@example.com',
+      password: 'Password123!A',
+      companyName: 'Audit Precision Org A',
+      productUnit: 'pieces',
+      monthlyCapacity: 1000,
+    });
+    assert.equal(orgARes.status, 201);
+    const tokenA = orgARes.body.accessToken;
+    const orgIdA = orgARes.body.organization._id;
+
+    const orgBRes = await request(app).post('/api/v1/auth/register').send({
+      name: 'Audit Owner B',
+      email: 'audit-owner-b@example.com',
+      password: 'Password123!B',
+      companyName: 'Audit Rival Org B',
+    });
+    assert.equal(orgBRes.status, 201);
+    const tokenB = orgBRes.body.accessToken;
+
+    // 2. Document upload, invalid file rejection, confirm replay prevention, duplicate invoiceNumber check, and reject lifecycle
+    const badTxt = await request(app)
+      .post('/api/v1/documents/upload')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .attach('file', Buffer.from('plain text invoice'), {
+        filename: 'bad.txt',
+        contentType: 'text/plain',
+      });
+    assert.equal(badTxt.status, 400);
+
+    const elecPdf = path.resolve(__dirname, '..', '..', 'seed', 'sample_invoices', 'electricity_bill_nov2026.pdf');
+    const upElec = await request(app)
+      .post('/api/v1/documents/upload')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .attach('file', elecPdf);
+    assert.equal(upElec.status, 201);
+    const procElec = await request(app)
+      .post(`/api/v1/documents/${upElec.body._id}/process`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(procElec.status, 200);
+
+    // Cross-org access to Org A's document returns 404
+    const crossDoc = await request(app)
+      .get(`/api/v1/documents/${upElec.body._id}`)
+      .set('Authorization', `Bearer ${tokenB}`);
+    assert.equal(crossDoc.status, 404);
+
+    // Reject flow on a second CSV upload
+    const csvUp = await request(app)
+      .post('/api/v1/documents/upload')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .attach('file', Buffer.from('activity,quantity,unit\nelectricity,100,kWh\n'), {
+        filename: 'bad-extract.csv',
+        contentType: 'text/csv',
+      });
+    assert.equal(csvUp.status, 201);
+    const rejDoc = await request(app)
+      .patch(`/api/v1/documents/${csvUp.body._id}/reject`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ reason: 'Blurred figure' });
+    assert.equal(rejDoc.status, 200);
+    assert.equal(rejDoc.body.verificationStatus, 'rejected');
+
+    const confirmRej = await request(app)
+      .patch(`/api/v1/documents/${csvUp.body._id}/confirm`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'electricity', quantity: 100, unit: 'kWh', reportingPeriodKey: '2026-05' });
+    assert.equal(confirmRej.status, 400);
+
+    // Confirm electricity invoice once -> 5200 * 0.675 = 3510 kg in 2026-11
+    const confElec = await request(app)
+      .patch(`/api/v1/documents/${upElec.body._id}/confirm`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 5200,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-11',
+        amount: 43680,
+        supplierName: 'HPSEB',
+        invoiceNumber: 'HPSEB-IND-2026-8841',
+      });
+    assert.equal(confElec.status, 200);
+
+    // Replaying confirm on already-verified document must return 409 (no double counting!)
+    const replayConfirm = await request(app)
+      .patch(`/api/v1/documents/${upElec.body._id}/confirm`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 5200,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-11',
+      });
+    assert.equal(replayConfirm.status, 409);
+
+    // Manual entry with same invoiceNumber in same period must also return 409 unless allowDuplicate=true
+    const dupInvManual = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        activityType: 'electricity',
+        quantity: 5200,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-11',
+        invoiceNumber: 'HPSEB-IND-2026-8841',
+      });
+    assert.equal(dupInvManual.status, 409);
+
+    // 3 & 4. Production + manual Scope 1/2/3 entries across 2025-12, 2026-05, 2026-11 + edit/delete + annual totals
+    await request(app)
+      .put('/api/v1/organizations/me')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ periodProduction: { period: '2026-05', unitsProduced: 1000 } });
+    await request(app)
+      .put('/api/v1/organizations/me')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ periodProduction: { period: '2026-11', unitsProduced: 2000 } });
+
+    const dieselAct = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'fuel', subType: 'diesel', quantity: 0.2, unit: 'kL', reportingPeriodKey: '2026-05' });
+    assert.equal(dieselAct.status, 201); // 200 L * 2.66155 = 532.31 kg
+
+    const lpgAct = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'fuel', subType: 'lpg', quantity: 100, unit: 'kg', reportingPeriodKey: '2026-05' });
+    assert.equal(lpgAct.status, 201); // 100 kg * 2.98 = 298 kg (TODO_VERIFY)
+
+    const steelAct = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'purchased_material', subType: 'steel', quantity: 1, unit: 'tonne', reportingPeriodKey: '2026-05' });
+    assert.equal(steelAct.status, 201); // 1000 kg * 1.85 = 1850 kg (TODO_VERIFY)
+
+    // Edit diesel -> 0.1 kL (266.16 kg), then back to 0.2 kL (532.31 kg) and create + delete a temp record
+    const editRes = await request(app)
+      .put(`/api/v1/activities/${dieselAct.body.activity._id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ quantity: 0.1 });
+    assert.equal(editRes.status, 200);
+    assert.equal(editRes.body.calculation.emissions.value, 266.16);
+    await request(app)
+      .put(`/api/v1/activities/${dieselAct.body.activity._id}`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ quantity: 0.2 });
+
+    const tempDel = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'electricity', quantity: 500, unit: 'kWh', reportingPeriodKey: '2026-05' });
+    assert.equal(tempDel.status, 201);
+    const delRes = await request(app)
+      .delete(`/api/v1/activities/${tempDel.body.activity._id}`)
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(delRes.status, 200);
+
+    // 2025-12 record to distinguish annual (?year=2026) from all-period totals
+    const dec25 = await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'electricity', quantity: 1000, unit: 'kWh', reportingPeriodKey: '2025-12' });
+    assert.equal(dec25.status, 201); // fallback 675 kg (year mismatch)
+
+    const maySum = await request(app)
+      .get('/api/v1/calculations/summary?period=2026-05')
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(maySum.status, 200);
+    // 532.31 + 298 + 1850 = 2680.31
+    assert.equal(maySum.body.scope1, 830.31);
+    assert.equal(maySum.body.scope2, 0);
+    assert.equal(maySum.body.scope3, 1850);
+    assert.equal(maySum.body.total, 2680.31);
+    assert.equal(maySum.body.hasUnverifiedFactors, true);
+
+    const annual2026 = await request(app)
+      .get('/api/v1/calculations/summary?year=2026')
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(annual2026.status, 200);
+    assert.equal(annual2026.body.period, '2026');
+    // 2026-05 (2680.31) + 2026-11 (3510) = 6190.31; intensity = 6190.31 / (1000 + 2000)
+    assert.equal(annual2026.body.total, 6190.31);
+    assert.equal(annual2026.body.unitsProduced, 3000);
+    assert.equal(annual2026.body.carbonIntensity, Number((6190.31 / 3000).toFixed(4)));
+
+    const badYearInj = await request(app)
+      .get('/api/v1/calculations/summary?year[$ne]=2026')
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(badYearInj.status, 400);
+
+    // 7. Passport & PDF include evidence, UK secondary factor warning, TODO_VERIFY warning, and exact totals
+    // Also copy 2026-11 electricity evidence or add 2026-11 diesel/steel? Already has 2026-11 electricity invoice; add 2026-11 diesel & LPG to test all warnings together
+    await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'fuel', subType: 'diesel', quantity: 100, unit: 'litre', reportingPeriodKey: '2026-11' });
+    await request(app)
+      .post('/api/v1/activities')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ activityType: 'fuel', subType: 'lpg', quantity: 50, unit: 'kg', reportingPeriodKey: '2026-11' });
+
+    const novRec = await Recommendation.create({
+      organizationId: orgIdA,
+      code: 'LED_RETROFIT',
+      title: 'LED Retrofit Audit Plan',
+      category: 'energy_efficiency',
+      estimatedInvestment: 30000,
+      annualCostSavings: 24000,
+      annualEmissionReduction: 1200,
+      paybackMonths: 15,
+      priorityScore: 85,
+      status: 'implemented',
+      reportingPeriod: '2026-11',
+    });
+    assert.ok(novRec._id);
+
+    const prevNov = await request(app)
+      .get('/api/v1/reports/preview?period=2026-11')
+      .set('Authorization', `Bearer ${tokenA}`);
+    assert.equal(prevNov.status, 200);
+    // 3510 (elec) + 266.16 (diesel) + 149 (lpg) = 3925.16
+    assert.equal(prevNov.body.summary.total, 3925.16);
+    assert.ok(prevNov.body.evidenceDocuments.some((e) => e.invoiceNumber === 'HPSEB-IND-2026-8841' && e.originalName === 'electricity_bill_nov2026.pdf'));
+    assert.ok(prevNov.body.ukSecondaryFactors.some((u) => u.includes('IN_DIESEL_COMBUSTION_2026')));
+    assert.ok(prevNov.body.disclosures.some((d) => d.includes('UK Secondary Factor Warning')));
+
+    const pdfNov = await request(app)
+      .post('/api/v1/reports/generate')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ period: '2026-11' });
+    assert.equal(pdfNov.status, 201);
+    const novPdfText = extractPdfText(pdfNov.body.filePath);
+    fs.unlinkSync(pdfNov.body.filePath);
+    const compactNovPdf = novPdfText.replace(/\s+/g, '');
+    assert.match(novPdfText, /Supporting Evidence:/);
+    assert.ok(compactNovPdf.includes('electricity_bill_nov2026.pdf'));
+    assert.ok(compactNovPdf.includes('HPSEB-IND-2026-8841'));
+    assert.match(novPdfText, /UK Secondary Factor Warning/);
+    assert.ok(compactNovPdf.includes('[implemented]'));
+    assert.match(novPdfText, /Self-reported estimate\. Not third-party verified\./);
   });
 });

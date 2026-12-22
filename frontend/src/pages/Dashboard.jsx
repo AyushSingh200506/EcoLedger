@@ -125,6 +125,30 @@ export default function Dashboard() {
         </div>
       )}
 
+      {(summary?.hasUnverifiedFactors || summary?.unverifiedCount > 0) && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 flex items-start gap-3 text-sm">
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div>
+              <strong>{summary.unverifiedCount || summary.unverifiedFactorCodes?.length || 0}</strong>{' '}
+              calculated activity record(s) use unverified (<code>TODO_VERIFY</code>) or estimated emission factors
+              {summary.unverifiedFactorCodes?.length > 0
+                ? `: ${summary.unverifiedFactorCodes.join(', ')}`
+                : ''}
+              .
+            </div>
+            {summary.unverifiedActivities?.length > 0 && (
+              <div className="text-xs text-amber-800">
+                Affected records:{' '}
+                {summary.unverifiedActivities
+                  .map((a) => `${a.label} (${a.factorCode || a.verificationStatus})`)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
@@ -272,6 +296,11 @@ export default function Dashboard() {
                     <div className="flex items-center gap-2">
                       <ScopeBadge scope={h.scope} />
                       <span className="text-[11px] text-slate-500 capitalize">{h.dataQuality?.replace('_', ' ')}</span>
+                      {(h.unverified || h.verificationStatus === 'TODO_VERIFY') && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                          TODO_VERIFY
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="text-right">

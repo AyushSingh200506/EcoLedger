@@ -21,6 +21,7 @@ const calculationSchema = new mongoose.Schema(
       factorId: { type: mongoose.Schema.Types.ObjectId, ref: 'EmissionFactor', default: null },
       code: { type: String, default: null },
       name: { type: String, default: null },
+      region: { type: String, default: null },
       value: { type: Number, default: null },
       unit: { type: String, default: null },
       version: { type: Number, default: null },
@@ -29,6 +30,7 @@ const calculationSchema = new mongoose.Schema(
       sourceUrl: { type: String, default: null },
       sourceReference: { type: String, default: null },
       sourceStatus: { type: String, default: null },
+      verificationStatus: { type: String, default: null },
       dataQuality: { type: String, default: null },
     },
     emissions: {

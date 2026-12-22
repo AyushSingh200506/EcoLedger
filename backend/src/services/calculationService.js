@@ -195,6 +195,8 @@ function localCalculateActivity(activity, activeFactors, region = 'India') {
   }
 
   const emissionsValue = Number((normQty * Number(chosen.value)).toFixed(2));
+  const efStatus = chosen.verificationStatus || chosen.sourceStatus || 'verified';
+  const isUnverified = efStatus === 'TODO_VERIFY';
   return {
     activityId: String(activity._id),
     status: 'calculated',
@@ -207,6 +209,7 @@ function localCalculateActivity(activity, activeFactors, region = 'India') {
       factorId: chosen._id,
       code: chosen.code,
       name: chosen.name,
+      region: chosen.region || null,
       value: chosen.value,
       unit: chosen.unit,
       version: chosen.version,
@@ -214,14 +217,18 @@ function localCalculateActivity(activity, activeFactors, region = 'India') {
       sourceName: chosen.source?.name || null,
       sourceUrl: chosen.source?.url || null,
       sourceReference: chosen.source?.reference || null,
-      sourceStatus: chosen.sourceStatus || chosen.verificationStatus || 'verified',
-      verificationStatus: chosen.verificationStatus || chosen.sourceStatus || 'verified',
+      sourceStatus: efStatus,
+      verificationStatus: efStatus,
+      unverified: isUnverified,
       dataQuality: chosen.dataQuality || null,
     },
     emissionsValue,
     emissionsUnit: 'kgCO2e',
     calculationMethod: chosen.scope === 3 ? 'quantity_based_estimate' : 'activity_based',
-    dataQuality: yearMismatch ? 'estimated' : chosen.dataQuality || (chosen.scope === 3 ? 'estimated' : 'activity_based'),
+    dataQuality:
+      yearMismatch || isUnverified || chosen.scope === 3 || chosen.dataQuality === 'estimated'
+        ? 'estimated'
+        : chosen.dataQuality || 'activity_based',
     warning: yearMismatch ? 'factor year mismatch' : null,
     reportingPeriod: activity.reportingPeriodKey,
   };
@@ -396,12 +403,15 @@ async function recalculatePendingCalculations({ fallbackToLocal = true } = {}) {
   return { processedActivities: pending.length, periodsRecalculated: pairs.size };
 }
 
-async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = false } = {}) {
+async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = false, year = null } = {}) {
   if (!skipAutoRetry) {
     // Self-heal any uncalculated or pending_calculation activities when Python is reachable
     const actFilter = { organizationId, verificationStatus: 'verified' };
     if (period) actFilter.reportingPeriodKey = period;
-    const acts = await Activity.find(actFilter).select('_id reportingPeriodKey').lean();
+    const rawActs = await Activity.find(actFilter).select('_id reportingPeriodKey').lean();
+    const acts = year
+      ? rawActs.filter((a) => String(a.reportingPeriodKey || '').startsWith(`${year}-`))
+      : rawActs;
     if (acts.length > 0) {
       const existing = await Calculation.find({
         organizationId,
@@ -430,9 +440,13 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
   const match = { organizationId };
   if (period) match.reportingPeriod = period;
 
-  const calcs = await Calculation.find(match).populate('activityId').lean();
+  const rawCalcs = await Calculation.find(match).populate('activityId').lean();
+  const calcs = year
+    ? rawCalcs.filter((c) => String(c.reportingPeriod || '').startsWith(`${year}-`))
+    : rawCalcs;
   const activeFactors = await EmissionFactor.find({}).lean();
   const factorById = new Map(activeFactors.map((f) => [String(f._id), f]));
+  const factorByCode = new Map(activeFactors.map((f) => [f.code, f]));
 
   let scope1 = 0;
   let scope2 = 0;
@@ -446,6 +460,7 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
   const byMaterial = new Map();
   const byFuel = new Map();
   const unverifiedFactorCodes = new Set();
+  const unverifiedActivities = [];
 
   for (const c of calcs) {
     const act = typeof c.activityId === 'object' && c.activityId !== null ? c.activityId : {};
@@ -495,16 +510,38 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
     else if (c.scope === 3) scope3 += val;
 
     const ef = c.emissionFactor || {};
-    const linkedFactor = ef.factorId ? factorById.get(String(ef.factorId)) : null;
+    const linkedFactor =
+      (ef.factorId ? factorById.get(String(ef.factorId)) : null) ||
+      (ef.code ? factorByCode.get(ef.code) : null);
     const efStatus =
       ef.verificationStatus ||
       ef.sourceStatus ||
       linkedFactor?.verificationStatus ||
       linkedFactor?.sourceStatus ||
       'verified';
+    const factorCode = ef.code || linkedFactor?.code || null;
+    const factorName = ef.name || linkedFactor?.name || null;
+    const factorRegion = ef.region || linkedFactor?.region || null;
+    const factorSourceName = ef.sourceName || linkedFactor?.source?.name || null;
+    const factorSourceUrl = ef.sourceUrl || linkedFactor?.source?.url || null;
     const isUnverified = efStatus === 'TODO_VERIFY' || c.dataQuality === 'estimated';
-    if (efStatus === 'TODO_VERIFY' && (ef.code || linkedFactor?.code)) {
-      unverifiedFactorCodes.add(ef.code || linkedFactor.code);
+    if (isUnverified) {
+      if (efStatus === 'TODO_VERIFY' && factorCode) {
+        unverifiedFactorCodes.add(factorCode);
+      }
+      unverifiedActivities.push({
+        activityId,
+        label,
+        activityType: act.activityType || 'other',
+        scope: c.scope,
+        factorCode,
+        factorName,
+        factorRegion,
+        sourceName: factorSourceName,
+        sourceUrl: factorSourceUrl,
+        verificationStatus: efStatus,
+        emissionsKg: Number(val.toFixed(2)),
+      });
     }
 
     const key = `${c.scope}:${act.activityType}:${sub}`;
@@ -516,6 +553,10 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
         scope: c.scope,
         emissionsKg: 0,
         dataQuality: c.dataQuality,
+        factorCode,
+        region: factorRegion,
+        sourceName: factorSourceName,
+        sourceUrl: factorSourceUrl,
         sourceStatus: efStatus,
         verificationStatus: efStatus,
         unverified: isUnverified,
@@ -579,7 +620,7 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
   }
 
   return {
-    period: period || 'all',
+    period: period || (year ? String(year) : 'all'),
     unit: 'kgCO2e',
     scope1,
     scope2,
@@ -598,8 +639,11 @@ async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = fal
     rejectedCount,
     pendingCount,
     excludedRecords,
-    hasUnverifiedFactors: unverifiedFactorCodes.size > 0 || hotspots.some((h) => h.unverified),
+    hasUnverifiedFactors:
+      unverifiedActivities.length > 0 || unverifiedFactorCodes.size > 0 || hotspots.some((h) => h.unverified),
+    unverifiedCount: unverifiedActivities.length,
     unverifiedFactorCodes: Array.from(unverifiedFactorCodes),
+    unverifiedActivities,
     hotspots,
     byMaterial: Array.from(byMaterial.entries()).map(([name, value]) => ({
       name,

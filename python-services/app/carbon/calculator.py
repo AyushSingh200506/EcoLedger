@@ -29,6 +29,7 @@ class EmissionFactorInput(BaseModel):
     sourceUrl: Optional[str] = None
     sourceReference: Optional[str] = None
     sourceStatus: Optional[str] = None
+    verificationStatus: Optional[str] = None
     validFrom: Optional[str] = None
     validTo: Optional[str] = None
     reportingYear: int = 2026
@@ -263,7 +264,9 @@ def calculate_single_activity(
         )
 
     emissions_kg = round(converted * factor.value, 4)
-    if year_mismatch or factor.scope == 3 or factor.dataQuality == "estimated":
+    ef_status = factor.verificationStatus or factor.sourceStatus or "verified"
+    is_unverified = ef_status == "TODO_VERIFY"
+    if year_mismatch or factor.scope == 3 or factor.dataQuality == "estimated" or is_unverified:
         data_quality = "estimated"
     else:
         data_quality = factor.dataQuality
@@ -281,6 +284,7 @@ def calculate_single_activity(
             "factorId": factor.factorId,
             "code": factor.code,
             "name": factor.name,
+            "region": factor.region,
             "value": factor.value,
             "unit": factor.unit,
             "version": factor.version,
@@ -288,7 +292,9 @@ def calculate_single_activity(
             "sourceName": factor.sourceName,
             "sourceUrl": factor.sourceUrl,
             "sourceReference": factor.sourceReference,
-            "sourceStatus": factor.sourceStatus,
+            "sourceStatus": ef_status,
+            "verificationStatus": ef_status,
+            "unverified": is_unverified,
             "dataQuality": factor.dataQuality,
         },
         emissionsValue=emissions_kg,
