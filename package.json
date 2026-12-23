@@ -1,0 +1,9 @@
+{
+  "name": "ecoledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EcoLedger monorepo verification scripts",
+  "scripts": {
+    "verify": "node scripts/verify.js"
+  }
+}

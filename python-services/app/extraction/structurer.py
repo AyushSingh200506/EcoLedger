@@ -2,13 +2,19 @@
 
 import base64
 import json
+import math
 import os
 import re
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from pydantic import BaseModel, Field
+
+from app.carbon.factors import is_unit_compatible_with_activity, normalize_unit
+
+
+ALLOWED_EXTRACTED_UNITS = {"kWh", "MWh", "litre", "kL", "kg", "g", "tonne", "m3"}
 
 
 class ExtractedInvoiceData(BaseModel):
@@ -62,21 +68,73 @@ def _parse_number(raw: str) -> Optional[float]:
 
 
 def _normalize_date(raw_date: str) -> Optional[str]:
-    cleaned = raw_date.strip()
+    cleaned = re.sub(r"\s*,\s*", ", ", re.sub(r"\s+", " ", raw_date.strip()))
     formats = [
         "%Y-%m-%d",
         "%d-%m-%Y",
         "%d/%m/%Y",
+        "%d-%b-%Y",
+        "%d-%B-%Y",
         "%d %B %Y",
         "%d %b %Y",
         "%B %d, %Y",
         "%b %d, %Y",
+        "%B %d %Y",
+        "%b %d %Y",
     ]
     for fmt in formats:
         try:
             return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
+    return None
+
+
+_DATE_VALUE_RE = (
+    r"("
+    r"\d{4}-\d{2}-\d{2}"
+    r"|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}"
+    r"|\d{1,2}[\s\-]+[A-Za-z]{3,9}[\s\-]+\d{4}"
+    r"|(?:January|February|March|April|May|June|July|August|September|October|November|December|"
+    r"Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},?\s+\d{4}"
+    r")"
+)
+
+
+def _extract_invoice_date(text: str) -> Optional[str]:
+    # Strip Due Date and Billing Period segments so they are never mistaken for the invoice date.
+    sanitized_lines = []
+    for raw_line in text.splitlines():
+        line = re.sub(r"[ \t]+", " ", raw_line).strip()
+        line = re.sub(
+            r"\b(?:(?:payment\s+)?due\s*date|billing\s*period)\b[^\n\r]*?(?=\b(?:invoice\s*date|bill\s*date|date\s*of\s*issue|billing\s*date)\b|$)",
+            " ",
+            line,
+            flags=re.IGNORECASE,
+        )
+        sanitized_lines.append(line)
+    sanitized = "\n".join(sanitized_lines)
+
+    labelled_patterns = [
+        r"\b(?:invoice\s*date|bill\s*date|date\s*of\s*issue|billing\s*date)\b\s*[:\-]?\s*" + _DATE_VALUE_RE,
+        r"(?<!due\s)\bdate\b\s*[:\-]?\s*" + _DATE_VALUE_RE,
+    ]
+    for pat in labelled_patterns:
+        for m in re.finditer(pat, sanitized, re.IGNORECASE):
+            normalized = _normalize_date(m.group(1))
+            if normalized:
+                return normalized
+
+    fallback_patterns = [
+        r"\b(\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b",
+    ]
+    for pat in fallback_patterns:
+        m = re.search(pat, sanitized, re.IGNORECASE)
+        if m:
+            normalized = _normalize_date(m.group(1))
+            if normalized:
+                return normalized
+
     return None
 
 
@@ -95,19 +153,9 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
     invoice_number = inv_match.group(1).strip() if inv_match else None
 
     # Detect date
-    date_iso: Optional[str] = None
-    date_patterns = [
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2})",
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})",
-        r"(?:date|bill\s*date|invoice\s*date)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})",
-        r"\b(\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})\b",
-    ]
-    for pat in date_patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            date_iso = _normalize_date(m.group(1))
-            if date_iso:
-                break
+    date_iso: Optional[str] = _extract_invoice_date(text)
+    if not date_iso:
+        warnings.append("Invoice date not found; please verify date or billing month manually.")
 
     billing_month = date_iso[:7] if date_iso else None
     if not billing_month:
@@ -136,10 +184,10 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
     )
     supplier_name = supplier_match.group(1).strip()[:80] if supplier_match else None
 
-    # Detect total amount (Rs., INR, ₹)
+    # Detect total amount (Rs., INR, ₹) including Indian digit grouping and trailing /-
     amount: Optional[float] = None
     amt_match = re.search(
-        r"(?:total\s*(?:amount|payable|bill)|net\s*payable|grand\s*total|amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)",
+        r"(?:total\s*amount\s*payable|total\s*(?:amount|payable|bill)|amount\s*payable|net\s*(?:amount|payable)|bill\s*amount|grand\s*total|amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)(?:\s*/\-)?",
         text,
         re.IGNORECASE,
     )
@@ -148,6 +196,9 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
 
     # Classify document & extract quantity + unit
     # Priority: electricity -> fuel -> purchased_material
+    fallback_used = False
+    unknown_document = False
+
     if any(k in lower for k in ["kwh", "mwh", "electricity", "units consumed", "power supply", "discom", "hpseb"]):
         doc_type = "electricity_bill"
         act_type = "electricity"
@@ -160,11 +211,53 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
             text,
             re.IGNORECASE,
         )
-        if not qty_match:
-            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kwh|mwh)\b", text, re.IGNORECASE)
-        quantity = _parse_number(qty_match.group(1)) if qty_match else None
-        raw_unit = (qty_match.group(2) or "kWh").lower() if qty_match else "kwh"
-        unit = "MWh" if raw_unit == "mwh" else "kWh"
+        if qty_match:
+            quantity = _parse_number(qty_match.group(1))
+            raw_unit = (qty_match.group(2) or "kWh").lower()
+            unit = "MWh" if raw_unit == "mwh" else "kWh"
+        else:
+            fallback_used = True
+            quantity = None
+            unit = "kWh"
+            meter_skip = ("meter", "reading", "previous", "current")
+            non_meter_lines = "\n".join(
+                ln for ln in text.splitlines() if not any(tok in ln.lower() for tok in meter_skip)
+            )
+            line_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kwh|mwh)\b", non_meter_lines, re.IGNORECASE)
+            if line_match:
+                quantity = _parse_number(line_match.group(1))
+                unit = "MWh" if line_match.group(2).lower() == "mwh" else "kWh"
+            else:
+                prev_m = re.search(
+                    r"(?:previous[^\n\r\d]*|meter\s*reading\s*previous[^\n\r\d]*)([\d,]+(?:\.\d+)?)\s*(kwh|mwh)?",
+                    text,
+                    re.IGNORECASE,
+                )
+                curr_m = re.search(
+                    r"(?:current[^\n\r\d]*|meter\s*reading\s*current[^\n\r\d]*)([\d,]+(?:\.\d+)?)\s*(kwh|mwh)?",
+                    text,
+                    re.IGNORECASE,
+                )
+                if prev_m and curr_m:
+                    prev_val = _parse_number(prev_m.group(1))
+                    curr_val = _parse_number(curr_m.group(1))
+                    prev_u = (prev_m.group(2) or "kWh").lower()
+                    curr_u = (curr_m.group(2) or "kWh").lower()
+                    if prev_val is not None and curr_val is not None:
+                        if prev_u == "mwh" and curr_u == "mwh":
+                            if curr_val >= prev_val:
+                                quantity = round(curr_val - prev_val, 4)
+                                unit = "MWh"
+                        else:
+                            p_kwh = prev_val * 1000.0 if prev_u == "mwh" else prev_val
+                            c_kwh = curr_val * 1000.0 if curr_u == "mwh" else curr_val
+                            if c_kwh >= p_kwh:
+                                quantity = round(c_kwh - p_kwh, 4)
+                                unit = "kWh"
+                        if quantity is not None:
+                            warnings.append(
+                                "Computed electricity consumption from Current minus Previous meter reading; please verify."
+                            )
 
     elif any(k in lower for k in ["diesel", "petrol", "hsd", "lpg", "natural gas", "fuel"]):
         doc_type = "fuel_invoice"
@@ -185,17 +278,24 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         sub_type = fuel_type
 
         qty_match = re.search(
-            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|m3|scm)?",
+            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|kilograms|m3|scm)?",
             text,
             re.IGNORECASE,
         )
         if not qty_match:
-            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl)\b", text, re.IGNORECASE)
+            qty_match = re.search(
+                r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl|kg|kilograms|m3|scm)\b",
+                text,
+                re.IGNORECASE,
+            )
+            if qty_match:
+                fallback_used = True
         quantity = _parse_number(qty_match.group(1)) if qty_match else None
-        raw_u = (qty_match.group(2) or "litre").lower() if qty_match else "litre"
+        default_fuel_unit = "kg" if fuel_type == "lpg" else ("m3" if fuel_type == "natural_gas" else "litre")
+        raw_u = (qty_match.group(2) or default_fuel_unit).lower() if qty_match else default_fuel_unit
         if raw_u in {"kl"}:
             unit = "kL"
-        elif raw_u == "kg":
+        elif raw_u in {"kg", "kilograms"}:
             unit = "kg"
         elif raw_u in {"m3", "scm"}:
             unit = "m3"
@@ -203,9 +303,6 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
             unit = "litre"
 
     else:
-        doc_type = "material_invoice"
-        act_type = "purchased_material"
-        category = "purchased_goods"
         fuel_type = None
         if "recycled steel" in lower:
             mat_type = "recycled_steel"
@@ -220,33 +317,55 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         elif "packaging" in lower or "carton" in lower or "corrugated" in lower or "box" in lower:
             mat_type = "packaging"
         else:
-            mat_type = "steel"
-            warnings.append("Material type inferred as 'steel' by default; please verify before saving.")
-        sub_type = mat_type
+            mat_type = None
 
-        qty_match = re.search(
-            r"(?:quantity|qty|net\s*weight|weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(kg|kilograms|tonnes|tonne|mt|tons)?",
-            text,
-            re.IGNORECASE,
-        )
-        if not qty_match:
-            qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kg|tonnes|tonne|mt)\b", text, re.IGNORECASE)
-        quantity = _parse_number(qty_match.group(1)) if qty_match else None
-        raw_u = (qty_match.group(2) or "kg").lower() if qty_match else "kg"
-        unit = "tonne" if raw_u in {"tonne", "tonnes", "mt", "tons"} else "kg"
+        if mat_type is None:
+            unknown_document = True
+            doc_type = "other"
+            act_type = "purchased_material"
+            category = "purchased_goods"
+            sub_type = None
+            quantity = None
+            unit = "kg"
+            warnings.append("Could not identify the document type; choose it manually")
+        else:
+            doc_type = "material_invoice"
+            act_type = "purchased_material"
+            category = "purchased_goods"
+            sub_type = mat_type
+
+            qty_match = re.search(
+                r"(?:quantity|qty|net\s*weight|weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(kg|kilograms|tonnes|tonne|mt|tons)?",
+                text,
+                re.IGNORECASE,
+            )
+            if not qty_match:
+                qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kg|tonnes|tonne|mt)\b", text, re.IGNORECASE)
+                if qty_match:
+                    fallback_used = True
+            quantity = _parse_number(qty_match.group(1)) if qty_match else None
+            raw_u = (qty_match.group(2) or "kg").lower() if qty_match else "kg"
+            unit = "tonne" if raw_u in {"tonne", "tonnes", "mt", "tons"} else "kg"
 
     # Compute heuristic confidence
     score = 0.55
-    if quantity is not None:
-        score += 0.22
+    if unknown_document:
+        score = 0.30
     else:
-        warnings.append("Could not confidently detect quantity; please enter manually.")
-    if amount is not None:
-        score += 0.10
-    if date_iso or billing_month:
-        score += 0.08
-    if invoice_number:
-        score += 0.03
+        if quantity is not None:
+            score += 0.22
+        else:
+            warnings.append("Could not confidently detect quantity; please enter manually.")
+        if fallback_used:
+            score -= 0.15
+        if amount is not None:
+            score += 0.10
+        if date_iso or billing_month:
+            score += 0.08
+        if invoice_number:
+            score += 0.03
+        if fallback_used:
+            score = min(score, 0.68)
 
     return ExtractedInvoiceData(
         documentType=doc_type,
@@ -263,10 +382,41 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         billingMonth=billing_month,
         supplierName=supplier_name,
         invoiceNumber=invoice_number,
-        confidence=round(min(score, 0.98), 2),
+        confidence=round(max(0.0, min(score, 0.30 if unknown_document else 0.98)), 2),
         extractionMethod="deterministic_parser",
         warnings=warnings,
     )
+
+
+def _validate_llm_output(parsed: Any, extraction_method: str) -> Optional[ExtractedInvoiceData]:
+    """Validate LLM-returned invoice dict before accepting it; return None on any invalid field."""
+    if not isinstance(parsed, dict):
+        return None
+    raw_unit = parsed.get("unit")
+    if not isinstance(raw_unit, str) or not raw_unit.strip():
+        return None
+    norm_unit = normalize_unit(raw_unit)
+    if norm_unit not in ALLOWED_EXTRACTED_UNITS:
+        return None
+
+    act_type = parsed.get("activityType")
+    if act_type not in ("electricity", "fuel", "purchased_material"):
+        return None
+    if not is_unit_compatible_with_activity(act_type, norm_unit):
+        return None
+
+    qty = parsed.get("quantity")
+    if qty is not None:
+        if isinstance(qty, bool) or not isinstance(qty, (int, float)) or not math.isfinite(qty) or qty < 0:
+            return None
+
+    clean: Dict[str, Any] = dict(parsed)
+    clean["unit"] = norm_unit
+    clean["extractionMethod"] = extraction_method
+    try:
+        return ExtractedInvoiceData(**clean)
+    except Exception:
+        return None
 
 
 async def _call_gemini(
@@ -283,21 +433,21 @@ async def _call_gemini(
             }
         )
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
     }
     try:
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
                 return None
             data = resp.json()
             text_out = data["candidates"][0]["content"]["parts"][0]["text"]
             parsed = json.loads(text_out)
-            parsed["extractionMethod"] = "gemini_llm"
-            return ExtractedInvoiceData(**parsed)
+            return _validate_llm_output(parsed, "gemini_llm")
     except Exception:
         return None
 
@@ -324,8 +474,7 @@ async def _call_openai(raw_text: str, api_key: str) -> Optional[ExtractedInvoice
             data = resp.json()
             text_out = data["choices"][0]["message"]["content"]
             parsed = json.loads(text_out)
-            parsed["extractionMethod"] = "openai_llm"
-            return ExtractedInvoiceData(**parsed)
+            return _validate_llm_output(parsed, "openai_llm")
     except Exception:
         return None
 

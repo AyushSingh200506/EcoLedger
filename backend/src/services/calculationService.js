@@ -2,17 +2,290 @@ const Activity = require('../models/Activity');
 const Calculation = require('../models/Calculation');
 const EmissionFactor = require('../models/EmissionFactor');
 const Organization = require('../models/Organization');
-const { callCarbonCalculate } = require('./pythonClient');
+const {
+  callCarbonCalculate,
+  checkPythonHealth,
+  PythonServiceUnavailableError,
+} = require('./pythonClient');
 
-function getPeriodUnitsProduced(org, period) {
-  if (!org) return 0;
+function getPeriodProductionInfo(org, period) {
+  if (!org || !period) {
+    return { unitsProduced: 0, productionSource: 'none' };
+  }
   const entry = (org.monthlyProduction || []).find((m) => m.period === period);
-  if (entry && entry.unitsProduced > 0) return entry.unitsProduced;
-  return org.production?.monthlyCapacity || 0;
+  if (entry && Number(entry.unitsProduced) > 0) {
+    return { unitsProduced: Number(entry.unitsProduced), productionSource: 'reported' };
+  }
+  const capacity = Number(org.production?.monthlyCapacity || 0);
+  if (capacity > 0) {
+    return { unitsProduced: capacity, productionSource: 'capacity_assumed' };
+  }
+  return { unitsProduced: 0, productionSource: 'none' };
 }
 
-async function runCalculations({ organizationId, period, recalculate = false }) {
-  const org = await Organization.findById(organizationId);
+function getPeriodUnitsProduced(org, period) {
+  return getPeriodProductionInfo(org, period).unitsProduced;
+}
+
+async function getLatestCalculatedPeriod(organizationId) {
+  const calcs = await Calculation.find({ organizationId, status: 'calculated' })
+    .sort({ reportingPeriod: -1 })
+    .limit(1)
+    .select('reportingPeriod')
+    .lean();
+  if (calcs[0]?.reportingPeriod) {
+    return calcs[0].reportingPeriod;
+  }
+  return null;
+}
+
+async function getLatestPeriod(organizationId) {
+  const calcPeriod = await getLatestCalculatedPeriod(organizationId);
+  if (calcPeriod) return calcPeriod;
+  const docs = await Activity.find({ organizationId, verificationStatus: 'verified' })
+    .sort({ reportingPeriodKey: -1 })
+    .limit(1)
+    .select('reportingPeriodKey')
+    .lean();
+  return docs[0]?.reportingPeriodKey || null;
+}
+
+function serializeFactors(activeFactors) {
+  return activeFactors.map((f) => ({
+    factorId: String(f._id),
+    code: f.code,
+    activityType: f.activityType,
+    category: f.category,
+    subType: f.subType,
+    name: f.name,
+    region: f.region,
+    value: f.value,
+    unit: f.unit,
+    expectedActivityUnit: f.expectedActivityUnit,
+    scope: f.scope,
+    dataQuality: f.dataQuality,
+    sourceName: f.source?.name || null,
+    sourceUrl: f.source?.url || null,
+    sourceReference: f.source?.reference || null,
+    sourceStatus: f.sourceStatus || f.verificationStatus || 'verified',
+    verificationStatus: f.verificationStatus || f.sourceStatus || 'verified',
+    validFrom: f.validFrom ? new Date(f.validFrom).toISOString() : null,
+    validTo: f.validTo ? new Date(f.validTo).toISOString() : null,
+    reportingYear: f.reportingYear,
+    version: f.version,
+  }));
+}
+
+function getPeriodBoundsUtc(reportingPeriod) {
+  if (!reportingPeriod || !/^\d{4}-\d{2}$/.test(reportingPeriod)) {
+    return { start: null, end: null, year: null };
+  }
+  const [yStr, mStr] = reportingPeriod.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    start: new Date(Date.UTC(year, month - 1, 1, 0, 0, 0)),
+    end: new Date(Date.UTC(year, month - 1, lastDay, 23, 59, 59)),
+    year,
+  };
+}
+
+function isFactorValidForPeriod(factor, bounds) {
+  const vf = factor.validFrom ? new Date(factor.validFrom) : null;
+  const vt = factor.validTo ? new Date(factor.validTo) : null;
+  if ((vf && !Number.isNaN(vf.getTime())) || (vt && !Number.isNaN(vt.getTime()))) {
+    if (!bounds.start || !bounds.end) return true;
+    if (vf && vf > bounds.end) return false;
+    if (vt && vt < bounds.start) return false;
+    return true;
+  }
+  if (bounds.year != null && factor.reportingYear != null) {
+    return Number(factor.reportingYear) === bounds.year;
+  }
+  return true;
+}
+
+function convertActivityQuantity(quantity, fromUnit, toUnit) {
+  const q = Number(quantity);
+  const from = String(fromUnit || '').trim().toLowerCase();
+  const to = String(toUnit || '').trim().toLowerCase();
+  if (from === to) return q;
+  if (from === 'mwh' && to === 'kwh') return q * 1000;
+  if (from === 'kwh' && to === 'mwh') return q / 1000;
+  if (from === 'kl' && to === 'litre') return q * 1000;
+  if (from === 'litre' && to === 'kl') return q / 1000;
+  if (from === 'tonne' && to === 'kg') return q * 1000;
+  if (from === 'kg' && to === 'tonne') return q / 1000;
+  if (from === 'g' && to === 'kg') return q / 1000;
+  if (from === 'kg' && to === 'g') return q * 1000;
+  return null;
+}
+
+function localCalculateActivity(activity, activeFactors, region = 'India') {
+  const qty = Number(activity.quantity);
+  if (Number.isNaN(qty) || qty < 0) {
+    return {
+      activityId: String(activity._id),
+      status: 'rejected_invalid_input',
+      errorMessage: 'Quantity cannot be negative',
+      activityQuantity: qty,
+      activityUnit: activity.unit,
+      emissionsValue: 0,
+      emissionsUnit: 'kgCO2e',
+      reportingPeriod: activity.reportingPeriodKey,
+    };
+  }
+
+  const sub = (
+    activity.subType ||
+    activity.fuelType ||
+    activity.materialType ||
+    (activity.activityType === 'electricity' ? 'grid' : '')
+  )
+    .trim()
+    .toLowerCase();
+
+  if ((activity.activityType === 'fuel' || activity.activityType === 'purchased_material') && !sub) {
+    return {
+      activityId: String(activity._id),
+      status: 'incomplete_missing_factor',
+      errorMessage: 'sub-type required',
+      activityQuantity: qty,
+      activityUnit: activity.unit,
+      emissionsValue: 0,
+      emissionsUnit: 'kgCO2e',
+      reportingPeriod: activity.reportingPeriodKey,
+    };
+  }
+
+  const candidates = activeFactors.filter(
+    (f) => f.activityType === activity.activityType && String(f.subType || '').toLowerCase() === sub
+  );
+  if (candidates.length === 0) {
+    return {
+      activityId: String(activity._id),
+      status: 'incomplete_missing_factor',
+      errorMessage: `No matching emission factor for ${activity.activityType}:${sub}`,
+      activityQuantity: qty,
+      activityUnit: activity.unit,
+      emissionsValue: 0,
+      emissionsUnit: 'kgCO2e',
+      reportingPeriod: activity.reportingPeriodKey,
+    };
+  }
+
+  const bounds = getPeriodBoundsUtc(activity.reportingPeriodKey);
+  const scoreRegion = (f) => (f.region === region ? 2 : f.region === 'India' || f.region === 'Global' ? 1 : 0);
+  const sortCandidates = (list) =>
+    [...list].sort((a, b) => {
+      const rDiff = scoreRegion(b) - scoreRegion(a);
+      if (rDiff !== 0) return rDiff;
+      const yDiff = Number(b.reportingYear || 0) - Number(a.reportingYear || 0);
+      if (yDiff !== 0) return yDiff;
+      return Number(b.version || 1) - Number(a.version || 1);
+    });
+
+  const valid = candidates.filter((f) => isFactorValidForPeriod(f, bounds));
+  let chosen = sortCandidates(valid)[0] || null;
+  let yearMismatch = false;
+  if (!chosen) {
+    chosen = sortCandidates(candidates)[0];
+    yearMismatch = true;
+  }
+
+  const normQty = convertActivityQuantity(qty, activity.unit, chosen.expectedActivityUnit);
+  if (normQty === null) {
+    return {
+      activityId: String(activity._id),
+      status: 'rejected_invalid_input',
+      errorMessage: `Incompatible unit '${activity.unit}' for expected '${chosen.expectedActivityUnit}'`,
+      activityQuantity: qty,
+      activityUnit: activity.unit,
+      emissionsValue: 0,
+      emissionsUnit: 'kgCO2e',
+      reportingPeriod: activity.reportingPeriodKey,
+    };
+  }
+
+  const emissionsValue = Number((normQty * Number(chosen.value)).toFixed(2));
+  const efStatus = chosen.verificationStatus || chosen.sourceStatus || 'verified';
+  const isUnverified = efStatus === 'TODO_VERIFY';
+  return {
+    activityId: String(activity._id),
+    status: 'calculated',
+    scope: chosen.scope,
+    activityQuantity: qty,
+    activityUnit: activity.unit,
+    normalizedQuantity: normQty,
+    normalizedUnit: chosen.expectedActivityUnit,
+    emissionFactor: {
+      factorId: chosen._id,
+      code: chosen.code,
+      name: chosen.name,
+      region: chosen.region || null,
+      value: chosen.value,
+      unit: chosen.unit,
+      version: chosen.version,
+      reportingYear: chosen.reportingYear,
+      sourceName: chosen.source?.name || null,
+      sourceUrl: chosen.source?.url || null,
+      sourceReference: chosen.source?.reference || null,
+      sourceStatus: efStatus,
+      verificationStatus: efStatus,
+      unverified: isUnverified,
+      dataQuality: chosen.dataQuality || null,
+    },
+    emissionsValue,
+    emissionsUnit: 'kgCO2e',
+    calculationMethod: chosen.scope === 3 ? 'quantity_based_estimate' : 'activity_based',
+    dataQuality:
+      yearMismatch || isUnverified || chosen.scope === 3 || chosen.dataQuality === 'estimated'
+        ? 'estimated'
+        : chosen.dataQuality || 'activity_based',
+    warning: yearMismatch ? 'factor year mismatch' : null,
+    reportingPeriod: activity.reportingPeriodKey,
+  };
+}
+
+async function upsertCalculationResults(organizationId, results) {
+  for (const item of results || []) {
+    await Calculation.findOneAndUpdate(
+      { organizationId, activityId: item.activityId },
+      {
+        organizationId,
+        activityId: item.activityId,
+        status: item.status,
+        errorMessage: item.errorMessage || null,
+        warning: item.warning || null,
+        scope: item.scope ?? null,
+        activityQuantity: item.activityQuantity,
+        activityUnit: item.activityUnit,
+        normalizedQuantity: item.normalizedQuantity ?? null,
+        normalizedUnit: item.normalizedUnit ?? null,
+        emissionFactor: item.emissionFactor || {},
+        emissions: {
+          value: item.emissionsValue || 0,
+          unit: item.emissionsUnit || 'kgCO2e',
+        },
+        calculationMethod: item.calculationMethod || 'activity_based',
+        dataQuality: item.dataQuality || 'activity_based',
+        reportingPeriod: item.reportingPeriod,
+        calculatedAt: new Date(),
+      },
+      { upsert: true, new: true }
+    );
+  }
+}
+
+async function recalculatePeriod(organizationId, period, opts = {}) {
+  const {
+    recalculate = false,
+    fallbackToLocal = true,
+    markPendingOnOutage = false,
+  } = opts;
+
+  const org = await Organization.findById(organizationId).lean();
   if (!org) {
     throw new Error('Organization not found');
   }
@@ -26,19 +299,25 @@ async function runCalculations({ organizationId, period, recalculate = false }) 
   const activeFactors = await EmissionFactor.find({ status: 'active' }).lean();
 
   let targetActivities = activities;
-  if (!recalculate) {
+  if (!recalculate && activities.length > 0) {
     const existingCalcs = await Calculation.find({
       organizationId,
       activityId: { $in: activities.map((a) => a._id) },
-      status: 'calculated',
-    }).select('activityId').lean();
-    const doneIds = new Set(existingCalcs.map((c) => String(c.activityId)));
-    targetActivities = activities.filter((a) => !doneIds.has(String(a._id)));
+    })
+      .select('activityId status')
+      .lean();
+    const settledIds = new Set(
+      existingCalcs
+        .filter((c) => c.status !== 'pending_calculation')
+        .map((c) => String(c.activityId))
+    );
+    targetActivities = activities.filter((a) => !settledIds.has(String(a._id)));
   }
 
   if (targetActivities.length > 0) {
+    const region = org.address?.country || 'India';
     const pyPayload = {
-      region: org.address?.country || 'India',
+      region,
       unitsProduced: getPeriodUnitsProduced(org, period),
       activities: targetActivities.map((a) => ({
         activityId: String(a._id),
@@ -52,87 +331,233 @@ async function runCalculations({ organizationId, period, recalculate = false }) 
         reportingPeriod: a.reportingPeriodKey,
         costAmount: a.cost?.amount || 0,
       })),
-      emissionFactors: activeFactors.map((f) => ({
-        factorId: String(f._id),
-        code: f.code,
-        activityType: f.activityType,
-        category: f.category,
-        subType: f.subType,
-        name: f.name,
-        region: f.region,
-        value: f.value,
-        unit: f.unit,
-        expectedActivityUnit: f.expectedActivityUnit,
-        scope: f.scope,
-        dataQuality: f.dataQuality,
-        reportingYear: f.reportingYear,
-        version: f.version,
-      })),
+      emissionFactors: serializeFactors(activeFactors),
     };
 
-    const pyRes = await callCarbonCalculate(pyPayload);
+    try {
+      const pyRes = await callCarbonCalculate(pyPayload);
+      await upsertCalculationResults(organizationId, pyRes.results || []);
+    } catch (err) {
+      const isUnavailable = err instanceof PythonServiceUnavailableError || err?.status === 503;
+      if (!isUnavailable) throw err;
 
-    for (const item of pyRes.results || []) {
-      await Calculation.findOneAndUpdate(
-        { organizationId, activityId: item.activityId },
-        {
-          organizationId,
-          activityId: item.activityId,
-          status: item.status,
-          errorMessage: item.errorMessage || null,
-          scope: item.scope ?? null,
-          activityQuantity: item.activityQuantity,
-          activityUnit: item.activityUnit,
-          normalizedQuantity: item.normalizedQuantity ?? null,
-          normalizedUnit: item.normalizedUnit ?? null,
-          emissionFactor: item.emissionFactor || {},
-          emissions: {
-            value: item.emissionsValue || 0,
-            unit: item.emissionsUnit || 'kgCO2e',
-          },
-          calculationMethod: item.calculationMethod || 'activity_based',
-          dataQuality: item.dataQuality || 'activity_based',
-          reportingPeriod: item.reportingPeriod,
-          calculatedAt: new Date(),
-        },
-        { upsert: true, new: true }
-      );
+      if (fallbackToLocal) {
+        const localResults = targetActivities.map((a) =>
+          localCalculateActivity(a, activeFactors, region)
+        );
+        await upsertCalculationResults(organizationId, localResults);
+      } else if (markPendingOnOutage) {
+        const pendingResults = targetActivities.map((a) => ({
+          activityId: String(a._id),
+          status: 'pending_calculation',
+          errorMessage: 'Pending calculation: Python service unavailable',
+          scope: null,
+          activityQuantity: a.quantity,
+          activityUnit: a.unit,
+          emissionsValue: 0,
+          emissionsUnit: 'kgCO2e',
+          reportingPeriod: a.reportingPeriodKey,
+        }));
+        await upsertCalculationResults(organizationId, pendingResults);
+      } else {
+        throw err;
+      }
     }
   }
 
-  return getSummaryForPeriod(organizationId, period);
+  return getSummaryForPeriod(organizationId, period, { skipAutoRetry: true });
 }
 
-async function getSummaryForPeriod(organizationId, period) {
+async function runCalculations({
+  organizationId,
+  period,
+  recalculate = false,
+  fallbackToLocal = false,
+  markPendingOnOutage = false,
+}) {
+  return recalculatePeriod(organizationId, period, {
+    recalculate,
+    fallbackToLocal,
+    markPendingOnOutage,
+  });
+}
+
+async function recalculatePendingCalculations({ fallbackToLocal = true } = {}) {
+  const verifiedActivities = await Activity.find({ verificationStatus: 'verified' }).lean();
+  if (verifiedActivities.length === 0) {
+    return { processedActivities: 0, periodsRecalculated: 0 };
+  }
+
+  const allCalcs = await Calculation.find({}).select('activityId status').lean();
+  const settledIds = new Set(
+    allCalcs.filter((c) => c.status !== 'pending_calculation').map((c) => String(c.activityId))
+  );
+
+  const pending = verifiedActivities.filter((a) => !settledIds.has(String(a._id)));
+  if (pending.length === 0) {
+    return { processedActivities: 0, periodsRecalculated: 0 };
+  }
+
+  const pairs = new Map();
+  for (const act of pending) {
+    const key = `${act.organizationId}:${act.reportingPeriodKey}`;
+    if (!pairs.has(key)) {
+      pairs.set(key, { orgId: act.organizationId, period: act.reportingPeriodKey });
+    }
+  }
+
+  for (const { orgId, period } of pairs.values()) {
+    await recalculatePeriod(orgId, period, {
+      recalculate: false,
+      fallbackToLocal,
+      markPendingOnOutage: !fallbackToLocal,
+    });
+  }
+
+  return { processedActivities: pending.length, periodsRecalculated: pairs.size };
+}
+
+async function getSummaryForPeriod(organizationId, period, { skipAutoRetry = false, year = null } = {}) {
+  if (!skipAutoRetry) {
+    // Self-heal any uncalculated or pending_calculation activities when Python is reachable
+    const actFilter = { organizationId, verificationStatus: 'verified' };
+    if (period) actFilter.reportingPeriodKey = period;
+    const rawActs = await Activity.find(actFilter).select('_id reportingPeriodKey').lean();
+    const acts = year
+      ? rawActs.filter((a) => String(a.reportingPeriodKey || '').startsWith(`${year}-`))
+      : rawActs;
+    if (acts.length > 0) {
+      const existing = await Calculation.find({
+        organizationId,
+        activityId: { $in: acts.map((a) => a._id) },
+      })
+        .select('activityId status')
+        .lean();
+      const settledIds = new Set(
+        existing.filter((c) => c.status !== 'pending_calculation').map((c) => String(c.activityId))
+      );
+      const needsRetry = acts.filter((a) => !settledIds.has(String(a._id)));
+      if (needsRetry.length > 0 && (await checkPythonHealth()) === 'ok') {
+        const distinctPeriods = [...new Set(needsRetry.map((a) => a.reportingPeriodKey))];
+        for (const p of distinctPeriods) {
+          await recalculatePeriod(organizationId, p, {
+            recalculate: false,
+            fallbackToLocal: false,
+            markPendingOnOutage: false,
+          }).catch(() => {});
+        }
+      }
+    }
+  }
+
   const org = await Organization.findById(organizationId).lean();
   const match = { organizationId };
   if (period) match.reportingPeriod = period;
 
-  const calcs = await Calculation.find(match).populate('activityId').lean();
+  const rawCalcs = await Calculation.find(match).populate('activityId').lean();
+  const calcs = year
+    ? rawCalcs.filter((c) => String(c.reportingPeriod || '').startsWith(`${year}-`))
+    : rawCalcs;
+  const activeFactors = await EmissionFactor.find({}).lean();
+  const factorById = new Map(activeFactors.map((f) => [String(f._id), f]));
+  const factorByCode = new Map(activeFactors.map((f) => [f.code, f]));
 
   let scope1 = 0;
   let scope2 = 0;
   let scope3 = 0;
   let incompleteCount = 0;
+  let rejectedCount = 0;
+  let pendingCount = 0;
+  const excludedRecords = [];
+  const calculatedPeriods = new Set();
   const hotspotMap = new Map();
   const byMaterial = new Map();
   const byFuel = new Map();
+  const unverifiedFactorCodes = new Set();
+  const unverifiedActivities = [];
 
   for (const c of calcs) {
+    const act = typeof c.activityId === 'object' && c.activityId !== null ? c.activityId : {};
+    const sub = act.subType || act.fuelType || act.materialType || act.activityType || 'other';
+    const label = sub.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+    const activityId = String(act._id || c.activityId || '');
+
     if (c.status === 'incomplete_missing_factor') {
       incompleteCount += 1;
+      excludedRecords.push({
+        activityId,
+        label,
+        status: c.status,
+        message: c.errorMessage || 'Missing matching emission factor',
+      });
+      continue;
+    }
+    if (c.status === 'rejected_invalid_input') {
+      rejectedCount += 1;
+      excludedRecords.push({
+        activityId,
+        label,
+        status: c.status,
+        message: c.errorMessage || 'Invalid activity input',
+      });
+      continue;
+    }
+    if (c.status === 'pending_calculation') {
+      pendingCount += 1;
+      excludedRecords.push({
+        activityId,
+        label,
+        status: c.status,
+        message: c.errorMessage || 'Pending calculation: Python service unavailable',
+      });
       continue;
     }
     if (c.status !== 'calculated') continue;
+
+    if (c.reportingPeriod) {
+      calculatedPeriods.add(c.reportingPeriod);
+    }
 
     const val = c.emissions?.value || 0;
     if (c.scope === 1) scope1 += val;
     else if (c.scope === 2) scope2 += val;
     else if (c.scope === 3) scope3 += val;
 
-    const act = c.activityId || {};
-    const sub = act.subType || act.fuelType || act.materialType || act.activityType || 'other';
-    const label = sub.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+    const ef = c.emissionFactor || {};
+    const linkedFactor =
+      (ef.factorId ? factorById.get(String(ef.factorId)) : null) ||
+      (ef.code ? factorByCode.get(ef.code) : null);
+    const efStatus =
+      ef.verificationStatus ||
+      ef.sourceStatus ||
+      linkedFactor?.verificationStatus ||
+      linkedFactor?.sourceStatus ||
+      'verified';
+    const factorCode = ef.code || linkedFactor?.code || null;
+    const factorName = ef.name || linkedFactor?.name || null;
+    const factorRegion = ef.region || linkedFactor?.region || null;
+    const factorSourceName = ef.sourceName || linkedFactor?.source?.name || null;
+    const factorSourceUrl = ef.sourceUrl || linkedFactor?.source?.url || null;
+    const isUnverified = efStatus === 'TODO_VERIFY' || c.dataQuality === 'estimated';
+    if (isUnverified) {
+      if (efStatus === 'TODO_VERIFY' && factorCode) {
+        unverifiedFactorCodes.add(factorCode);
+      }
+      unverifiedActivities.push({
+        activityId,
+        label,
+        activityType: act.activityType || 'other',
+        scope: c.scope,
+        factorCode,
+        factorName,
+        factorRegion,
+        sourceName: factorSourceName,
+        sourceUrl: factorSourceUrl,
+        verificationStatus: efStatus,
+        emissionsKg: Number(val.toFixed(2)),
+      });
+    }
+
     const key = `${c.scope}:${act.activityType}:${sub}`;
 
     if (!hotspotMap.has(key)) {
@@ -142,7 +567,20 @@ async function getSummaryForPeriod(organizationId, period) {
         scope: c.scope,
         emissionsKg: 0,
         dataQuality: c.dataQuality,
+        factorCode,
+        region: factorRegion,
+        sourceName: factorSourceName,
+        sourceUrl: factorSourceUrl,
+        sourceStatus: efStatus,
+        verificationStatus: efStatus,
+        unverified: isUnverified,
       });
+    } else if (isUnverified) {
+      hotspotMap.get(key).unverified = true;
+      if (efStatus === 'TODO_VERIFY') {
+        hotspotMap.get(key).sourceStatus = 'TODO_VERIFY';
+        hotspotMap.get(key).verificationStatus = 'TODO_VERIFY';
+      }
     }
     hotspotMap.get(key).emissionsKg += val;
 
@@ -168,12 +606,35 @@ async function getSummaryForPeriod(organizationId, period) {
     }))
     .sort((a, b) => b.emissionsKg - a.emissionsKg);
 
-  const targetPeriod = period || calcs[0]?.reportingPeriod || '2026-11';
-  const unitsProduced = getPeriodUnitsProduced(org, targetPeriod);
-  const carbonIntensity = unitsProduced > 0 ? Number((total / unitsProduced).toFixed(4)) : null;
+  let unitsProduced = 0;
+  let productionSource = 'none';
+  let carbonIntensity = null;
+
+  if (period) {
+    const prodInfo = getPeriodProductionInfo(org, period);
+    unitsProduced = prodInfo.unitsProduced;
+    productionSource = prodInfo.productionSource;
+    carbonIntensity = unitsProduced > 0 ? Number((total / unitsProduced).toFixed(4)) : null;
+  } else {
+    const periods = Array.from(calculatedPeriods);
+    if (periods.length > 0) {
+      const periodInfos = periods.map((p) => getPeriodProductionInfo(org, p));
+      if (periodInfos.some((info) => info.productionSource === 'none' || info.unitsProduced <= 0)) {
+        unitsProduced = 0;
+        productionSource = 'none';
+        carbonIntensity = null;
+      } else {
+        unitsProduced = periodInfos.reduce((sum, info) => sum + info.unitsProduced, 0);
+        productionSource = periodInfos.every((info) => info.productionSource === 'reported')
+          ? 'reported'
+          : 'capacity_assumed';
+        carbonIntensity = unitsProduced > 0 ? Number((total / unitsProduced).toFixed(4)) : null;
+      }
+    }
+  }
 
   return {
-    period: period || 'all',
+    period: period || (year ? String(year) : 'all'),
     unit: 'kgCO2e',
     scope1,
     scope2,
@@ -185,9 +646,18 @@ async function getSummaryForPeriod(organizationId, period) {
       scope3Pct: pct(scope3),
     },
     unitsProduced,
+    productionSource,
     productionUnit: org?.production?.unit || 'pieces',
     carbonIntensity,
     incompleteCount,
+    rejectedCount,
+    pendingCount,
+    excludedRecords,
+    hasUnverifiedFactors:
+      unverifiedActivities.length > 0 || unverifiedFactorCodes.size > 0 || hotspots.some((h) => h.unverified),
+    unverifiedCount: unverifiedActivities.length,
+    unverifiedFactorCodes: Array.from(unverifiedFactorCodes),
+    unverifiedActivities,
     hotspots,
     byMaterial: Array.from(byMaterial.entries()).map(([name, value]) => ({
       name,
@@ -203,6 +673,11 @@ async function getSummaryForPeriod(organizationId, period) {
 
 module.exports = {
   runCalculations,
+  recalculatePeriod,
+  recalculatePendingCalculations,
   getSummaryForPeriod,
   getPeriodUnitsProduced,
+  getPeriodProductionInfo,
+  getLatestPeriod,
+  getLatestCalculatedPeriod,
 };

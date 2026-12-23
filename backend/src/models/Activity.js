@@ -39,13 +39,64 @@ const activitySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const UNIT_ALIASES = {
+  kwh: 'kWh',
+  mwh: 'MWh',
+  l: 'litre',
+  litre: 'litre',
+  litres: 'litre',
+  liter: 'litre',
+  liters: 'litre',
+  kl: 'kL',
+  kg: 'kg',
+  kilogram: 'kg',
+  kilograms: 'kg',
+  g: 'g',
+  gram: 'g',
+  grams: 'g',
+  tonne: 'tonne',
+  tonnes: 'tonne',
+  mt: 'tonne',
+  ton: 'tonne',
+  tons: 'tonne',
+  m3: 'm3',
+  cubic_meter: 'm3',
+  scm: 'm3',
+};
+
+const ALLOWED_UNITS_BY_TYPE = {
+  electricity: ['kWh', 'MWh'],
+  fuel: ['litre', 'kL', 'kg', 'tonne', 'm3'],
+  purchased_material: ['kg', 'g', 'tonne'],
+};
+
+function createValidationError(message) {
+  const err = new Error(message);
+  err.name = 'ValidationError';
+  err.status = 400;
+  return err;
+}
+
 function normalizeAndValidateActivity(doc) {
-  if (doc.quantity === undefined || doc.quantity === null || Number(doc.quantity) < 0) {
-    throw new Error('Quantity cannot be negative');
+  if (doc.quantity === undefined || doc.quantity === null || Number.isNaN(Number(doc.quantity)) || Number(doc.quantity) < 0) {
+    throw createValidationError('Quantity cannot be negative');
   }
   if (!['electricity', 'fuel', 'purchased_material'].includes(doc.activityType)) {
-    throw new Error('Invalid activityType');
+    throw createValidationError('Invalid activityType');
   }
+  if (!doc.unit || !String(doc.unit).trim()) {
+    throw createValidationError('unit is required');
+  }
+  const rawUnit = String(doc.unit).trim();
+  const normalizedUnit = UNIT_ALIASES[rawUnit.toLowerCase().replace(/\s+/g, '_')] || rawUnit;
+  const allowedUnits = ALLOWED_UNITS_BY_TYPE[doc.activityType];
+  if (!allowedUnits.includes(normalizedUnit)) {
+    throw createValidationError(
+      `Incompatible unit '${doc.unit}' for ${doc.activityType}. Allowed units: ${allowedUnits.join(', ')}`
+    );
+  }
+  doc.unit = normalizedUnit;
+
   if (doc.activityType === 'electricity') {
     doc.category = 'purchased_electricity';
     doc.subType = doc.subType || 'grid';
@@ -53,7 +104,7 @@ function normalizeAndValidateActivity(doc) {
     doc.materialType = null;
   } else if (doc.activityType === 'fuel') {
     if (!doc.fuelType && !doc.subType) {
-      throw new Error('fuelType is required for fuel activities');
+      throw createValidationError('fuelType is required for fuel activities');
     }
     doc.fuelType = (doc.fuelType || doc.subType).toLowerCase();
     doc.subType = doc.fuelType;
@@ -63,7 +114,7 @@ function normalizeAndValidateActivity(doc) {
     }
   } else if (doc.activityType === 'purchased_material') {
     if (!doc.materialType && !doc.subType) {
-      throw new Error('materialType is required for purchased_material activities');
+      throw createValidationError('materialType is required for purchased_material activities');
     }
     doc.materialType = (doc.materialType || doc.subType).toLowerCase();
     doc.subType = doc.materialType;

@@ -10,6 +10,9 @@ const activityRoutes = require('./routes/activities');
 const calculationRoutes = require('./routes/calculations');
 const recommendationRoutes = require('./routes/recommendations');
 const reportRoutes = require('./routes/reports');
+const passportRoutes = require('./routes/passport');
+const { checkPythonHealth } = require('./services/pythonClient');
+const { recalculatePendingCalculations } = require('./services/calculationService');
 
 const app = express();
 
@@ -27,6 +30,14 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'ecoledger-backend' });
 });
 
+app.get('/api/v1/health', async (req, res) => {
+  const python = await checkPythonHealth();
+  if (python === 'ok') {
+    await recalculatePendingCalculations({ fallbackToLocal: false }).catch(() => {});
+  }
+  res.json({ backend: 'ok', python });
+});
+
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/organizations', orgRoutes);
 app.use('/api/v1/documents', documentRoutes);
@@ -34,11 +45,16 @@ app.use('/api/v1/activities', activityRoutes);
 app.use('/api/v1/calculations', calculationRoutes);
 app.use('/api/v1/recommendations', recommendationRoutes);
 app.use('/api/v1/reports', reportRoutes);
+app.use('/api/v1/passport', passportRoutes);
 
 app.use((err, req, res, next) => {
-  console.error('[API Error]', err);
-  const status = err.status || 500;
-  res.status(status).json({ error: err.message || 'Internal server error' });
+  const status = err && err.name === 'MulterError'
+    ? (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
+    : (err?.status || 500);
+  const code = err?.code || err?.name || 'Error';
+  const message = err?.message || 'Internal server error';
+  console.error(`[API Error] ${req.method} ${req.originalUrl} -> ${status} (${code}): ${message}`);
+  res.status(status).json({ error: message });
 });
 
 module.exports = app;

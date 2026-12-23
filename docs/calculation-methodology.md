@@ -14,8 +14,8 @@ Where:
 
 ## 2. Scope Classification (Manufacturing MSMEs)
 - **Scope 1 (Direct Combustion)**: Stationary diesel generators, industrial LPG/natural gas, and company-owned petrol vehicles.
-- **Scope 2 (Purchased Electricity)**: Grid electricity consumption using location-based national grid factors (`0.716 kgCO₂e/kWh` illustrative 2026 reference).
-- **Scope 3 (Purchased Goods — Category 1)**: Virgin steel, recycled steel, plastics, aluminum, copper, and packaging materials. Marked explicitly as `estimated` when secondary industry-average factors are used.
+- **Scope 2 (Purchased Electricity)**: Grid electricity consumption using location-based national grid factors (`0.675 kgCO₂e/kWh` weighted average from CEA CO2 Baseline Database v22.0, FY 2025-26).
+- **Scope 3 (Purchased Goods — Category 1)**: Virgin steel, recycled steel, plastics, aluminum, copper, and packaging materials. Marked explicitly as `estimated` / `TODO_VERIFY` when secondary or unverified factors are used.
 
 ## 3. Carbon Intensity
 ```

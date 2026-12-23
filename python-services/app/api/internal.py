@@ -1,7 +1,8 @@
 """Internal FastAPI endpoints called exclusively by the Express backend."""
 
+import hmac
 import os
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -16,23 +17,45 @@ from app.carbon.calculator import (
 from app.extraction.structurer import ExtractedInvoiceData, structure_invoice
 from app.ocr.extractor import extract_text_from_bytes
 from app.recommendations.optimizer import (
-    BudgetOptimizationResult,
+    DEFAULT_DISCOUNT_RATE,
+    DEFAULT_HORIZON_YEARS,
+    DEFAULT_MAX_PAYBACK_MONTHS,
+    DEFAULT_MODE,
     OptimizableAction,
+    ParetoFrontierResult,
+    PortfolioOptimizationResult,
     WhatIfInput,
     WhatIfOutput,
-    optimize_within_budget,
+    build_pareto_frontier,
+    optimize_portfolio,
     simulate_what_if,
 )
-from app.recommendations.rules import RecommendationCandidate, generate_candidates
+from app.recommendations.defaults import RecommendationFactors
+from app.recommendations.measures import MeasureLibraryUnavailableError
+from app.recommendations.rules import (
+    DEFAULT_STEEL_SAVINGS_PER_KG_INR,
+    RecommendationCandidate,
+    generate_candidates_with_meta,
+)
 from app.recommendations.scoring import score_recommendations
 
 router = APIRouter(prefix="/internal", tags=["internal"])
 
 
 def _verify_internal_secret(x_internal_secret: Optional[str]) -> None:
-    expected = os.getenv("INTERNAL_SERVICE_SECRET")
-    if expected and x_internal_secret != expected:
-        raise HTTPException(status_code=403, detail="Forbidden: invalid internal service secret")
+    expected = os.getenv("INTERNAL_SERVICE_SECRET", "")
+    app_env = os.getenv("APP_ENV", "").strip().lower()
+    if not expected:
+        if app_env == "development":
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="Service unavailable: INTERNAL_SERVICE_SECRET is not configured",
+        )
+    if not x_internal_secret or not hmac.compare_digest(x_internal_secret, expected):
+        raise HTTPException(
+            status_code=403, detail="Forbidden: invalid internal service secret"
+        )
 
 
 class StructureRequest(BaseModel):
@@ -60,11 +83,32 @@ class RecommendationGenerateRequest(BaseModel):
     monthlyPlasticKg: float = 0.0
     totalMonthlyEmissionsKg: float = 0.0
     unitsProducedMonthly: float = 0.0
+    steelSavingsPerKgInr: float = DEFAULT_STEEL_SAVINGS_PER_KG_INR
+    factors: Optional[RecommendationFactors] = None
+
+
+class RecommendationScoreResponse(BaseModel):
+    recommendations: List[RecommendationCandidate]
+    usedDefaults: bool = False
+    defaultsUsed: List[str] = []
+    assumptions: Dict[str, Any] = {}
 
 
 class OptimizeBudgetRequest(BaseModel):
     budget: float
     actions: List[OptimizableAction]
+    mode: str = DEFAULT_MODE
+    maxPaybackMonths: Optional[float] = DEFAULT_MAX_PAYBACK_MONTHS
+    discountRate: float = DEFAULT_DISCOUNT_RATE
+    horizonYears: int = DEFAULT_HORIZON_YEARS
+
+
+class FrontierRequest(BaseModel):
+    actions: List[OptimizableAction]
+    maxPaybackMonths: Optional[float] = DEFAULT_MAX_PAYBACK_MONTHS
+    discountRate: float = DEFAULT_DISCOUNT_RATE
+    horizonYears: int = DEFAULT_HORIZON_YEARS
+    maxPoints: int = 30
 
 
 @router.post("/ocr/extract")
@@ -139,32 +183,71 @@ async def carbon_calculate(
     return CarbonCalculateResponse(results=results, summary=summary)
 
 
-@router.post("/recommendations/score", response_model=List[RecommendationCandidate])
+@router.post("/recommendations/score", response_model=RecommendationScoreResponse)
 async def recommendations_score(
     payload: RecommendationGenerateRequest,
     x_internal_secret: Optional[str] = Header(default=None),
 ):
     _verify_internal_secret(x_internal_secret)
-    candidates = generate_candidates(
-        monthly_electricity_kwh=payload.monthlyElectricityKwh,
-        monthly_electricity_cost_inr=payload.monthlyElectricityCostInr,
-        monthly_diesel_litres=payload.monthlyDieselLitres,
-        monthly_diesel_cost_inr=payload.monthlyDieselCostInr,
-        monthly_steel_kg=payload.monthlySteelKg,
-        monthly_plastic_kg=payload.monthlyPlasticKg,
-        total_monthly_emissions_kg=payload.totalMonthlyEmissionsKg,
-        units_produced_monthly=payload.unitsProducedMonthly,
+    try:
+        candidates, used_defaults, defaults_used = generate_candidates_with_meta(
+            monthly_electricity_kwh=payload.monthlyElectricityKwh,
+            monthly_electricity_cost_inr=payload.monthlyElectricityCostInr,
+            monthly_diesel_litres=payload.monthlyDieselLitres,
+            monthly_diesel_cost_inr=payload.monthlyDieselCostInr,
+            monthly_steel_kg=payload.monthlySteelKg,
+            monthly_plastic_kg=payload.monthlyPlasticKg,
+            total_monthly_emissions_kg=payload.totalMonthlyEmissionsKg,
+            units_produced_monthly=payload.unitsProducedMonthly,
+            factors=payload.factors,
+            steel_savings_per_kg_inr=payload.steelSavingsPerKgInr,
+        )
+    except MeasureLibraryUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    scored = score_recommendations(candidates)
+    return RecommendationScoreResponse(
+        recommendations=scored,
+        usedDefaults=used_defaults,
+        defaultsUsed=defaults_used,
+        assumptions={
+            "steelSavingsPerKgInr": payload.steelSavingsPerKgInr,
+            "steelSavingsLabel": "ASSUMPTION" if payload.steelSavingsPerKgInr == DEFAULT_STEEL_SAVINGS_PER_KG_INR else "CUSTOM",
+        },
     )
-    return score_recommendations(candidates)
 
 
-@router.post("/recommendations/optimize", response_model=BudgetOptimizationResult)
+@router.post("/recommendations/optimize", response_model=PortfolioOptimizationResult)
 async def recommendations_optimize(
     payload: OptimizeBudgetRequest,
     x_internal_secret: Optional[str] = Header(default=None),
 ):
     _verify_internal_secret(x_internal_secret)
-    return optimize_within_budget(payload.actions, payload.budget)
+    try:
+        return optimize_portfolio(
+            actions=payload.actions,
+            budget=payload.budget,
+            mode=payload.mode,
+            max_payback_months=payload.maxPaybackMonths,
+            discount_rate=payload.discountRate,
+            horizon_years=payload.horizonYears,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/recommendations/frontier", response_model=ParetoFrontierResult)
+async def recommendations_frontier(
+    payload: FrontierRequest,
+    x_internal_secret: Optional[str] = Header(default=None),
+):
+    _verify_internal_secret(x_internal_secret)
+    return build_pareto_frontier(
+        actions=payload.actions,
+        max_payback_months=payload.maxPaybackMonths,
+        discount_rate=payload.discountRate,
+        horizon_years=payload.horizonYears,
+        max_points=payload.maxPoints,
+    )
 
 
 @router.post("/recommendations/simulate", response_model=WhatIfOutput)

@@ -22,21 +22,54 @@ export default function Simulator() {
     solarGenerationKwh: 1200,
   });
   const [result, setResult] = useState(null);
+  const [error, setError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    let timeoutId = null;
+
+    setError(false);
+
     const timer = setTimeout(async () => {
+      let timedOut = false;
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 10000);
+
       try {
-        const { data } = await api.post('/recommendations/simulate', {
-          period: selectedPeriod,
-          ...params,
-        });
+        const { data } = await api.post(
+          '/recommendations/simulate',
+          {
+            period: selectedPeriod,
+            ...params,
+          },
+          {
+            timeout: 10000,
+            signal: controller.signal,
+          }
+        );
+        if (cancelled) return;
         setResult(data);
+        setError(false);
       } catch {
-        // ignore transient errors
+        if (cancelled && !timedOut) return;
+        setResult(null);
+        setError(true);
+      } finally {
+        clearTimeout(timeoutId);
       }
     }, 150);
-    return () => clearTimeout(timer);
-  }, [params, selectedPeriod]);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [params, selectedPeriod, retryCount]);
 
   const reset = () =>
     setParams({
@@ -144,9 +177,35 @@ export default function Simulator() {
 
         {/* Live Projection */}
         <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
-          {result ? (
-            <>
-              <div className="grid grid-cols-2 gap-4">
+          {error ? (
+            <div className="h-64 flex flex-col items-center justify-center text-center space-y-3 px-4">
+              <p className="text-sm text-slate-700">
+                Calculation service unavailable. Please check that the Python service is running, then retry.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(false);
+                  setRetryCount((c) => c + 1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Retry
+              </button>
+            </div>
+          ) : result ? (
+            result.baselineTotalKg <= 0 ? (
+              <>
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-600">
+                  No activity data for {selectedPeriod}. Showing nothing until records are added.
+                </div>
+                <div className="h-52 flex items-center justify-center text-xs text-slate-400">
+                  No data for this period
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-4">
                 <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
                   <div className="text-xs text-emerald-800 font-medium">Projected Footprint Cut</div>
                   <div className="text-2xl font-bold text-emerald-900 mt-1">-{result.reductionPct}%</div>
@@ -175,20 +234,33 @@ export default function Simulator() {
                 </div>
               )}
 
+              {result.usedDefaults && result.defaultsUsed?.length > 0 && (
+                <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Illustrative default factor(s) used for missing DB entries: {result.defaultsUsed.join(', ')}.
+                </div>
+              )}
+
               <div className="h-52">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                    <YAxis tick={{ fontSize: 12 }} />
-                    <Tooltip />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="Projected" fill="#059669" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+                {chartData.length === 0 || (result.baselineTotalKg <= 0 && result.projectedTotalKg <= 0) ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    No data for this period
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+                      <YAxis tick={{ fontSize: 12 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Projected" fill="#059669" radius={[4, 4, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </div>
-            </>
+              </>
+            )
           ) : (
             <div className="h-64 flex items-center justify-center text-xs text-slate-400">
               Calculating projection...

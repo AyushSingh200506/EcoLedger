@@ -23,7 +23,19 @@ const recommendationSchema = new mongoose.Schema(
       enum: ['suggested', 'accepted', 'in_progress', 'implemented', 'dismissed'],
       default: 'suggested',
     },
-    reportingPeriod: { type: String, default: '2026-11' },
+    reportingPeriod: { type: String, default: null },
+    group: { type: String, default: null },
+    reductionFraction: { type: Number, default: null },
+    excludes: { type: [String], default: [] },
+    ranges: { type: mongoose.Schema.Types.Mixed, default: null },
+    probabilityPaybackUnderCap: { type: Number, default: null },
+    assumptionsStatus: {
+      type: String,
+      enum: ['sourced', 'partly_unverified', 'unverified'],
+      default: 'unverified',
+    },
+    assumptionDetails: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    triples: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: true }
 );

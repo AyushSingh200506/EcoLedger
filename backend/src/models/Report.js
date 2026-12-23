@@ -6,14 +6,19 @@ const reportSchema = new mongoose.Schema(
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
     reportingPeriod: { type: String, required: true },
     title: { type: String, required: true },
+    status: { type: String, enum: ['active', 'superseded'], default: 'active', index: true },
+    supersededAt: { type: Date, default: null },
     totalEmissions: { type: Number, required: true },
     scope1Emissions: { type: Number, default: 0 },
     scope2Emissions: { type: Number, default: 0 },
     scope3Emissions: { type: Number, default: 0 },
     carbonIntensity: { type: Number, default: null },
     productionUnits: { type: Number, default: 0 },
+    productionSource: { type: String, default: 'none' },
+    productionUnit: { type: String, default: 'unit' },
     unit: { type: String, default: 'kgCO2e' },
     disclosures: { type: [String], default: [] },
+    passportData: { type: mongoose.Schema.Types.Mixed, default: null },
     filePath: { type: String, required: true },
     fileUrl: { type: String, required: true },
     generatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -22,4 +27,7 @@ const reportSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = createModel('Report', reportSchema);
+module.exports = createModel('Report', reportSchema, (doc) => {
+  if (!doc.status) doc.status = 'active';
+  if (!doc.generatedAt) doc.generatedAt = doc.createdAt || new Date().toISOString();
+});

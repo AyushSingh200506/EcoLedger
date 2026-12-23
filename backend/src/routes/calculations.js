@@ -5,21 +5,23 @@ const EmissionFactor = require('../models/EmissionFactor');
 const Organization = require('../models/Organization');
 const { authenticate, requireRole } = require('../middleware/auth');
 const {
-  getPeriodUnitsProduced,
+  getPeriodProductionInfo,
   getSummaryForPeriod,
   runCalculations,
 } = require('../services/calculationService');
+const { parsePeriodParam, parseYearParam } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
 
 router.post('/run', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const { period, recalculate = false } = req.body;
+    const period = parsePeriodParam(req.body.period);
+    const recalculate = Boolean(req.body.recalculate);
     const summary = await runCalculations({
       organizationId: req.organizationId,
-      period,
-      recalculate: Boolean(recalculate),
+      period: period || undefined,
+      recalculate,
     });
     res.json(summary);
   } catch (err) {
@@ -29,8 +31,11 @@ router.post('/run', requireRole('owner', 'manager'), async (req, res, next) => {
 
 router.get('/summary', async (req, res, next) => {
   try {
-    const { period } = req.query;
-    const summary = await getSummaryForPeriod(req.organizationId, period);
+    const period = parsePeriodParam(req.query.period);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json(summary);
   } catch (err) {
     next(err);
@@ -39,8 +44,11 @@ router.get('/summary', async (req, res, next) => {
 
 router.get('/breakdown', async (req, res, next) => {
   try {
-    const { period } = req.query;
-    const summary = await getSummaryForPeriod(req.organizationId, period);
+    const period = parsePeriodParam(req.query.period);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json({
       period: summary.period,
       scope1: summary.scope1,
@@ -49,6 +57,10 @@ router.get('/breakdown', async (req, res, next) => {
       total: summary.total,
       scopeShares: summary.scopeShares,
       hotspots: summary.hotspots,
+      hasUnverifiedFactors: summary.hasUnverifiedFactors,
+      unverifiedCount: summary.unverifiedCount,
+      unverifiedFactorCodes: summary.unverifiedFactorCodes,
+      unverifiedActivities: summary.unverifiedActivities,
       byMaterial: summary.byMaterial,
       byFuel: summary.byFuel,
     });
@@ -84,7 +96,7 @@ router.get('/trends', async (req, res, next) => {
     const trends = Array.from(byPeriod.values())
       .sort((a, b) => a.period.localeCompare(b.period))
       .map((item) => {
-        const units = getPeriodUnitsProduced(org, item.period);
+        const { unitsProduced: units, productionSource } = getPeriodProductionInfo(org, item.period);
         return {
           period: item.period,
           scope1: Number(item.scope1.toFixed(2)),
@@ -92,6 +104,7 @@ router.get('/trends', async (req, res, next) => {
           scope3: Number(item.scope3.toFixed(2)),
           total: Number(item.total.toFixed(2)),
           unitsProduced: units,
+          productionSource,
           carbonIntensity: units > 0 ? Number((item.total / units).toFixed(4)) : null,
         };
       });
@@ -104,12 +117,16 @@ router.get('/trends', async (req, res, next) => {
 
 router.get('/intensity', async (req, res, next) => {
   try {
-    const { period } = req.query;
-    const summary = await getSummaryForPeriod(req.organizationId, period);
+    const period = parsePeriodParam(req.query.period);
+    const year = parseYearParam(req.query.year);
+    const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      year: !period && year ? year : null,
+    });
     res.json({
       period: summary.period,
       totalEmissionsKg: summary.total,
       unitsProduced: summary.unitsProduced,
+      productionSource: summary.productionSource,
       productionUnit: summary.productionUnit,
       carbonIntensityKgPerUnit: summary.carbonIntensity,
     });

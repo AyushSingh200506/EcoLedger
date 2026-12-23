@@ -30,7 +30,7 @@ export default function Layout() {
   const { user, organization, selectedPeriod, setSelectedPeriod, logout } = useAuth();
 
   return (
-    <div className="min-h-screen flex bg-slate-50">
+    <div className="h-screen overflow-hidden flex bg-slate-50">
       {/* Sidebar */}
       <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0">
         <div className="p-5 border-b border-slate-800 flex items-center gap-3">
@@ -85,7 +85,7 @@ export default function Layout() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <header className="h-16 bg-white border-b border-slate-200 px-6 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 text-sm text-slate-600">
             <span className="font-semibold text-slate-900">{organization?.name}</span>
@@ -104,7 +104,11 @@ export default function Layout() {
               <input
                 type="month"
                 value={selectedPeriod}
-                onChange={(e) => setSelectedPeriod(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) return;
+                  setSelectedPeriod(val);
+                }}
                 className="bg-transparent font-semibold text-slate-900 focus:outline-none"
               />
             </label>

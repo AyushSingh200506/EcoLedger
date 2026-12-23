@@ -11,6 +11,7 @@ import Analytics from './pages/Analytics';
 import Recommendations from './pages/Recommendations';
 import Simulator from './pages/Simulator';
 import Reports from './pages/Reports';
+import Passport from './pages/Passport';
 import CompanyProfile from './pages/CompanyProfile';
 
 function ProtectedRoute({ children }) {
@@ -33,6 +34,7 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
+          <Route path="/passport/:token" element={<Passport />} />
           <Route
             path="/"
             element={

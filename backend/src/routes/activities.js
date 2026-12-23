@@ -2,9 +2,11 @@ const express = require('express');
 
 const Activity = require('../models/Activity');
 const Calculation = require('../models/Calculation');
+const EmissionFactor = require('../models/EmissionFactor');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
 const { runCalculations } = require('../services/calculationService');
+const { coerceFilterString, parsePeriodParam } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
@@ -26,11 +28,27 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       notes,
     } = req.body;
 
-    if (quantity === undefined || quantity === null || Number(quantity) < 0) {
+    if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(Number(quantity)) || Number(quantity) < 0) {
       return res.status(400).json({ error: 'Quantity must be a non-negative number' });
     }
-    if (!reportingPeriodKey || !/^\d{4}-\d{2}$/.test(reportingPeriodKey)) {
-      return res.status(400).json({ error: 'reportingPeriodKey must be in YYYY-MM format' });
+    const validPeriod = parsePeriodParam(reportingPeriodKey, {
+      required: true,
+      fieldName: 'reportingPeriodKey',
+    });
+
+    const trimmedInvNo = typeof invoiceNumber === 'string' ? invoiceNumber.trim() : '';
+    if (trimmedInvNo && !req.body.allowDuplicate) {
+      const existingInv = await Activity.findOne({
+        organizationId: req.organizationId,
+        reportingPeriodKey: validPeriod,
+        activityType,
+        invoiceNumber: trimmedInvNo,
+      }).lean();
+      if (existingInv) {
+        return res.status(409).json({
+          error: `Duplicate invoice number '${trimmedInvNo}' already exists for ${activityType} in ${validPeriod}.`,
+        });
+      }
     }
 
     const activity = await Activity.create({
@@ -47,10 +65,10 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       fuelType,
       materialType,
       supplierName,
-      invoiceNumber,
+      invoiceNumber: trimmedInvNo || null,
       quantity: Number(quantity),
       unit,
-      reportingPeriodKey,
+      reportingPeriodKey: validPeriod,
       cost: { amount: Number(costAmount) || 0, currency: 'INR' },
       sourceType: 'manual',
       verificationStatus: 'verified',
@@ -60,8 +78,9 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
 
     const summary = await runCalculations({
       organizationId: req.organizationId,
-      period: reportingPeriodKey,
+      period: validPeriod,
       recalculate: false,
+      markPendingOnOutage: true,
     });
 
     const calc = await Calculation.findOne({ organizationId: req.organizationId, activityId: activity._id }).lean();
@@ -76,19 +95,47 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
 
     res.status(201).json({ activity, calculation: calc, summary });
   } catch (err) {
-    if (err.name === 'ValidationError' || err.message.includes('required')) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
       return res.status(400).json({ error: err.message });
     }
     next(err);
   }
 });
 
+function enrichCalculationFactor(calc, factorById) {
+  if (!calc || !calc.emissionFactor) return calc;
+  const ef = calc.emissionFactor;
+  const f = ef.factorId ? factorById.get(String(ef.factorId)) : null;
+  const efStatus =
+    ef.verificationStatus || ef.sourceStatus || f?.verificationStatus || f?.sourceStatus || 'verified';
+  return {
+    ...calc,
+    emissionFactor: {
+      ...ef,
+      region: ef.region || f?.region || null,
+      sourceName: ef.sourceName || f?.source?.name || null,
+      sourceUrl: ef.sourceUrl || f?.source?.url || null,
+      sourceReference: ef.sourceReference || f?.source?.reference || null,
+      sourceStatus: efStatus,
+      verificationStatus: efStatus,
+      unverified: efStatus === 'TODO_VERIFY' || calc.dataQuality === 'estimated',
+    },
+  };
+}
+
 router.get('/', async (req, res, next) => {
   try {
-    const { period, activityType, scope } = req.query;
+    const period = parsePeriodParam(req.query.period);
+    const activityType = coerceFilterString(req.query.activityType, 'activityType', [
+      'electricity',
+      'fuel',
+      'purchased_material',
+    ]);
+    const scope = coerceFilterString(req.query.scope, 'scope', ['1', '2', '3']);
+
     const query = { organizationId: req.organizationId };
-    if (period) query.reportingPeriodKey = period;
-    if (activityType) query.activityType = activityType;
+    if (period) query.reportingPeriodKey = String(period);
+    if (activityType) query.activityType = String(activityType);
 
     const activities = await Activity.find(query).sort({ reportingPeriodKey: -1, createdAt: -1 }).lean();
     const calcs = await Calculation.find({
@@ -96,11 +143,25 @@ router.get('/', async (req, res, next) => {
       activityId: { $in: activities.map((a) => a._id) },
     }).lean();
     const calcMap = new Map(calcs.map((c) => [String(c.activityId), c]));
+    const needsFactorLookup = calcs.some(
+      (c) =>
+        c.status === 'calculated' &&
+        c.emissionFactor &&
+        (!c.emissionFactor.sourceName ||
+          !c.emissionFactor.verificationStatus ||
+          !c.emissionFactor.sourceStatus ||
+          !c.emissionFactor.region)
+    );
+    let factorById = new Map();
+    if (needsFactorLookup) {
+      const allFactors = await EmissionFactor.find({}).lean();
+      factorById = new Map(allFactors.map((f) => [String(f._id), f]));
+    }
 
-    let enriched = activities.map((act) => ({
-      ...act,
-      calculation: calcMap.get(String(act._id)) || null,
-    }));
+    let enriched = activities.map((act) => {
+      const calc = enrichCalculationFactor(calcMap.get(String(act._id)) || null, factorById);
+      return { ...act, calculation: calc };
+    });
 
     if (scope) {
       const targetScope = Number(scope);
@@ -109,6 +170,9 @@ router.get('/', async (req, res, next) => {
 
     res.json(enriched);
   } catch (err) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
+      return res.status(400).json({ error: err.message });
+    }
     next(err);
   }
 });
@@ -117,12 +181,21 @@ router.get('/:id', async (req, res, next) => {
   try {
     const activity = await Activity.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
     if (!activity) return res.status(404).json({ error: 'Activity not found' });
-    const calculation = await Calculation.findOne({
+    const rawCalc = await Calculation.findOne({
       organizationId: req.organizationId,
       activityId: activity._id,
     }).lean();
+    let factorById = new Map();
+    if (rawCalc?.emissionFactor?.factorId) {
+      const f = await EmissionFactor.findById(rawCalc.emissionFactor.factorId).lean();
+      if (f) factorById.set(String(f._id), f);
+    }
+    const calculation = enrichCalculationFactor(rawCalc, factorById);
     res.json({ ...activity, calculation });
   } catch (err) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
+      return res.status(400).json({ error: err.message });
+    }
     next(err);
   }
 });
@@ -141,7 +214,12 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
     if (costAmount !== undefined) activity.cost.amount = Number(costAmount);
     if (supplierName !== undefined) activity.supplierName = supplierName;
     if (notes !== undefined) activity.notes = notes;
-    if (reportingPeriodKey) activity.reportingPeriodKey = reportingPeriodKey;
+    if (reportingPeriodKey !== undefined) {
+      activity.reportingPeriodKey = parsePeriodParam(reportingPeriodKey, {
+        required: true,
+        fieldName: 'reportingPeriodKey',
+      });
+    }
 
     await activity.save();
 
@@ -151,6 +229,7 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
       organizationId: req.organizationId,
       period: activity.reportingPeriodKey,
       recalculate: false,
+      markPendingOnOutage: true,
     });
     const calculation = await Calculation.findOne({
       organizationId: req.organizationId,
@@ -167,6 +246,9 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
 
     res.json({ activity, calculation, summary });
   } catch (err) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
+      return res.status(400).json({ error: err.message });
+    }
     next(err);
   }
 });
@@ -190,6 +272,9 @@ router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) =>
 
     res.json({ message: 'Activity deleted' });
   } catch (err) {
+    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
+      return res.status(400).json({ error: err.message });
+    }
     next(err);
   }
 });

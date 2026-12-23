@@ -8,6 +8,18 @@ const DB_FILE = path.join(DATA_DIR, 'ecoledger-db.json');
 // Global store across all collections
 const collections = new Map();
 
+function isDiskPersistenceDisabled() {
+  return (
+    process.env.NODE_ENV === 'test' ||
+    process.env.DISABLE_DB_PERSIST === 'true' ||
+    Boolean(process.env.NODE_TEST_CONTEXT)
+  );
+}
+
+function getDbFilePath() {
+  return process.env.LOCAL_DB_FILE ? path.resolve(process.env.LOCAL_DB_FILE) : DB_FILE;
+}
+
 function generateObjectId() {
   return crypto.randomBytes(12).toString('hex');
 }
@@ -20,14 +32,15 @@ function getCollection(name) {
 }
 
 function loadFromDisk() {
-  if (process.env.NODE_ENV === 'test') return;
+  if (isDiskPersistenceDisabled()) return;
+  const targetFile = getDbFilePath();
   try {
-    if (fs.existsSync(DB_FILE)) {
-      const raw = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+    if (fs.existsSync(targetFile)) {
+      const raw = JSON.parse(fs.readFileSync(targetFile, 'utf-8'));
       for (const [name, docs] of Object.entries(raw)) {
         collections.set(name, docs);
       }
-      console.log(`[LocalDB] Loaded persisted database from ${DB_FILE}`);
+      console.log(`[LocalDB] Loaded persisted database from ${targetFile}`);
     }
   } catch (err) {
     console.warn('[LocalDB] Could not load persisted DB, starting fresh:', err.message);
@@ -35,14 +48,16 @@ function loadFromDisk() {
 }
 
 function saveToDisk() {
-  if (process.env.NODE_ENV === 'test') return;
+  if (isDiskPersistenceDisabled()) return;
+  const targetFile = getDbFilePath();
+  const targetDir = path.dirname(targetFile);
   try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
     const obj = {};
     for (const [name, docs] of collections.entries()) {
       obj[name] = docs;
     }
-    fs.writeFileSync(DB_FILE, JSON.stringify(obj, null, 2));
+    fs.writeFileSync(targetFile, JSON.stringify(obj, null, 2));
   } catch (err) {
     console.warn('[LocalDB] Failed to persist DB:', err.message);
   }
@@ -303,6 +318,29 @@ class LocalModel {
     list[idx] = updated;
     saveToDisk();
     return this._wrapDoc(updated);
+  }
+
+  async updateMany(query = {}, update = {}) {
+    const list = getCollection(this.name);
+    const cleanUpdate = update.$set ? { ...update.$set } : { ...update };
+    delete cleanUpdate.$set;
+    let modifiedCount = 0;
+
+    for (let i = 0; i < list.length; i += 1) {
+      if (!matchesQuery(list[i], query)) continue;
+      const updated = clone(list[i]);
+      for (const [k, v] of Object.entries(cleanUpdate)) {
+        if (k.includes('.')) setByPath(updated, k, v);
+        else updated[k] = v;
+      }
+      updated.updatedAt = new Date().toISOString();
+      if (this.validatorFn) this.validatorFn(updated);
+      list[i] = updated;
+      modifiedCount += 1;
+    }
+
+    if (modifiedCount > 0) saveToDisk();
+    return { modifiedCount };
   }
 
   async findOneAndDelete(query) {

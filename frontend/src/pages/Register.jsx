@@ -86,7 +86,7 @@ export default function Register() {
           </div>
           <div className="sm:col-span-2">
             <label className="block text-xs font-medium text-slate-700 mb-1">Password *</label>
-            <input type="password" required minLength={6} value={form.password} onChange={update('password')} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
+            <input type="password" required minLength={10} value={form.password} onChange={update('password')} className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
           </div>
           <button
             type="submit"
