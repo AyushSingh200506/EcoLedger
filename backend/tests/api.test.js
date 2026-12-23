@@ -1080,6 +1080,22 @@ describe('EcoLedger Backend API Integration Tests', () => {
       assert.deepEqual(secondRun, firstRun);
       assert.ok(fs.existsSync(tempDevSecrets));
 
+      // 1d. A dev-secrets file starting with a UTF-8 BOM (\uFEFF) still loads cleanly
+      const bomSecretsPayload = {
+        JWT_ACCESS_SECRET: 'bom-test-access-secret-at-least-32-chars!!',
+        JWT_REFRESH_SECRET: 'bom-test-refresh-secret-at-least-32-chars!',
+        INTERNAL_SERVICE_SECRET: 'bom-test-internal-secret-at-least-32-chars',
+      };
+      fs.writeFileSync(tempDevSecrets, `\uFEFF${JSON.stringify(bomSecretsPayload, null, 2)}`, 'utf-8');
+      const bomRun = JSON.parse(
+        execFileSync(process.execPath, ['-e', script], { cwd: backendDir, env: devEnv, encoding: 'utf-8' }).trim()
+      );
+      assert.deepEqual(bomRun, [
+        bomSecretsPayload.JWT_ACCESS_SECRET,
+        bomSecretsPayload.JWT_REFRESH_SECRET,
+        bomSecretsPayload.INTERNAL_SERVICE_SECRET,
+      ]);
+
       const nodemonCfg = JSON.parse(fs.readFileSync(path.join(backendDir, 'nodemon.json'), 'utf-8'));
       assert.deepEqual(nodemonCfg.watch, ['src']);
       assert.ok(nodemonCfg.ignore.some((p) => p.includes('data')));

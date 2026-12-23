@@ -40,3 +40,9 @@ npm-debug.log*
 
 # IDE
 .idea/
+
+backend/generated_reports.zip
+backend/generated_reports/*.pdf
+
+backend/data.zip
+backend/uploads.zip

@@ -33,13 +33,21 @@ function Test-PythonImports($exePath, $prefixArgs = @()) {
   }
 }
 
-# 1. Warn if required ports are already in use
+# 1. Stop before starting if any required port is already listening (never auto-kill processes)
 try {
   $activePorts = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { $_.Port })
+  $busyPorts = @()
   foreach ($p in @(5000, 8000, 5173)) {
     if ($activePorts -contains $p) {
-      Write-Warning "Port $p is already in use. Close the existing process or EcoLedger may fail to bind port $p."
+      $busyPorts += $p
     }
+  }
+  if ($busyPorts.Count -gt 0) {
+    Write-Host ("Port(s) already in use: {0}." -f ($busyPorts -join ", ")) -ForegroundColor Red
+    Write-Host "Stop the existing service(s) first. Find the owning PID with:" -ForegroundColor Yellow
+    Write-Host "  Get-NetTCPConnection -LocalPort 5000,8000,5173 -State Listen | Select-Object LocalPort, OwningProcess" -ForegroundColor Cyan
+    Write-Host "Then run 'Stop-Process -Id <PID>' and retry .\start-dev.ps1." -ForegroundColor Yellow
+    exit 1
   }
 } catch {
   # Best-effort port probe
@@ -113,7 +121,8 @@ foreach ($k in @("JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET")) {
     $devSecrets[$k] = New-HexSecret
   }
 }
-$devSecrets | ConvertTo-Json | Set-Content -Path $devSecretsPath -Encoding UTF8
+$devSecretsJson = $devSecrets | ConvertTo-Json
+[System.IO.File]::WriteAllText($devSecretsPath, $devSecretsJson, (New-Object System.Text.UTF8Encoding($false)))
 
 $pyPrefixStr = if ($pyArgsPrefix.Count -gt 0) { ($pyArgsPrefix -join " ") + " " } else { "" }
 

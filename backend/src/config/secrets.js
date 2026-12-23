@@ -36,7 +36,8 @@ function loadDevSecretsFile() {
   const filePath = getDevSecretsPath();
   try {
     if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      const raw = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         return parsed;
       }
