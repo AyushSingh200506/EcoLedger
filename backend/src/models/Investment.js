@@ -21,4 +21,6 @@ const investmentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+investmentSchema.index({ organizationId: 1, recommendationId: 1 }, { unique: true });
+
 module.exports = createModel('Investment', investmentSchema);

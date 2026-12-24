@@ -30,6 +30,9 @@ const emissionFactorSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+emissionFactorSchema.index({ code: 1, version: 1 }, { unique: true });
+emissionFactorSchema.index({ status: 1, activityType: 1, subType: 1 });
+
 module.exports = createModel('EmissionFactor', emissionFactorSchema, (doc) => {
   const status = doc.verificationStatus || doc.sourceStatus || 'verified';
   doc.verificationStatus = status;

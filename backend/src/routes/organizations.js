@@ -54,6 +54,9 @@ router.put('/me', requireRole('owner', 'manager'), async (req, res, next) => {
           unitsProduced: Number(periodProduction.unitsProduced),
         });
       }
+      if (typeof org.markModified === 'function') {
+        org.markModified('monthlyProduction');
+      }
     }
 
     await org.save();

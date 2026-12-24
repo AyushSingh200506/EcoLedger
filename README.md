@@ -138,6 +138,23 @@ npm run dev
 2. Backend + bridge health: open `http://localhost:5000/api/v1/health` → `{"backend":"ok","python":"ok"}`.
 3. Open `http://localhost:5173` and click **Try Demo Company**.
 
+## Shared database (MongoDB Atlas)
+
+The default setup needs no database—EcoLedger stores data in `backend/data/ecoledger-db.json` via `backend/src/config/localModel.js`. When multiple people want to share one database, set `MONGODB_URI` in `backend/.env`:
+
+1. Create a free **M0** cluster in MongoDB Atlas and create a database user under **Database Access**.
+2. In **Network Access**, add the IP addresses of every teammate (or your local testing IP).
+3. Copy the driver connection string:
+   ```text
+   mongodb+srv://<username>:<url-encoded-password>@<cluster-host>/ecoledger?retryWrites=true&w=majority
+   ```
+   If the password contains special characters (`@`, `:`, `/`, `?`, `#`, `%`, `&`, `+`), URL-encode them first (for example via `encodeURIComponent(password)` in Node.js).
+4. Add `MONGODB_URI=...` **only** to `backend/.env` (`.gitignore` already excludes `.env`; never commit `MONGODB_URI` or passwords).
+5. Verify the connection without printing any secret:
+   ```bash
+   npm run db:check --prefix backend
+   ```
+
 ## Configuration
 
 Every environment variable read via `process.env` (`backend`) or `os.getenv` (`python-services`):

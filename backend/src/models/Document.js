@@ -14,7 +14,7 @@ const documentSchema = new mongoose.Schema(
       storageKey: { type: String, required: true },
       mimeType: { type: String, required: true },
       sizeBytes: { type: Number, default: 0 },
-      fileHash: { type: String, index: true },
+      fileHash: { type: String },
     },
     isDuplicate: { type: Boolean, default: false },
     duplicateOfDocumentId: { type: mongoose.Schema.Types.ObjectId, ref: 'Document', default: null },
@@ -40,5 +40,11 @@ const documentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+documentSchema.index(
+  { organizationId: 1, 'file.fileHash': 1 },
+  { unique: true, partialFilterExpression: { isDuplicate: false } }
+);
+documentSchema.index({ organizationId: 1, createdAt: -1 });
 
 module.exports = createModel('Document', documentSchema);

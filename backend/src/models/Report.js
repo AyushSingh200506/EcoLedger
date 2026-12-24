@@ -27,6 +27,9 @@ const reportSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+reportSchema.index({ organizationId: 1, reportingPeriod: 1, status: 1 });
+reportSchema.index({ organizationId: 1, generatedAt: -1 });
+
 module.exports = createModel('Report', reportSchema, (doc) => {
   if (!doc.status) doc.status = 'active';
   if (!doc.generatedAt) doc.generatedAt = doc.createdAt || new Date().toISOString();
