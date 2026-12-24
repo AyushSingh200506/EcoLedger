@@ -45,4 +45,7 @@ const calculationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+calculationSchema.index({ organizationId: 1, activityId: 1 }, { unique: true });
+calculationSchema.index({ organizationId: 1, reportingPeriod: 1, status: 1 });
+
 module.exports = createModel('Calculation', calculationSchema);

@@ -14,4 +14,6 @@ const auditLogSchema = new mongoose.Schema(
   { timestamps: false }
 );
 
+auditLogSchema.index({ organizationId: 1, timestamp: -1 });
+
 module.exports = createModel('AuditLog', auditLogSchema);

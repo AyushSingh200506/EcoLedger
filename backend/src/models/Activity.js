@@ -39,6 +39,8 @@ const activitySchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+activitySchema.index({ organizationId: 1, reportingPeriodKey: -1, createdAt: -1 });
+
 const UNIT_ALIASES = {
   kwh: 'kWh',
   mwh: 'MWh',

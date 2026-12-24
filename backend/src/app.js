@@ -48,11 +48,22 @@ app.use('/api/v1/reports', reportRoutes);
 app.use('/api/v1/passport', passportRoutes);
 
 app.use((err, req, res, next) => {
-  const status = err && err.name === 'MulterError'
-    ? (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
-    : (err?.status || 500);
+  let status = err?.status || 500;
+  let message = err?.message || 'Internal server error';
+
+  if (err && err.name === 'MulterError') {
+    status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+  } else if (err?.code === 11000) {
+    status = 409;
+    message = 'Duplicate record conflicts with an existing unique entry';
+  } else if (err?.name === 'CastError' && err?.path === '_id') {
+    status = 404;
+    message = 'Resource not found';
+  } else if (err?.name === 'ValidationError') {
+    status = 400;
+  }
+
   const code = err?.code || err?.name || 'Error';
-  const message = err?.message || 'Internal server error';
   console.error(`[API Error] ${req.method} ${req.originalUrl} -> ${status} (${code}): ${message}`);
   res.status(status).json({ error: message });
 });

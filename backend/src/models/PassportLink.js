@@ -3,7 +3,7 @@ const { createModel } = require('../config/createModel');
 
 const passportLinkSchema = new mongoose.Schema(
   {
-    token: { type: String, required: true, index: true },
+    token: { type: String, required: true, unique: true },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
     reportId: { type: mongoose.Schema.Types.ObjectId, ref: 'Report', required: true, index: true },
     reportingPeriod: { type: String, required: true },
@@ -13,5 +13,7 @@ const passportLinkSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+passportLinkSchema.index({ organizationId: 1, reportId: 1 });
 
 module.exports = createModel('PassportLink', passportLinkSchema);

@@ -40,4 +40,7 @@ const recommendationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+recommendationSchema.index({ organizationId: 1, reportingPeriod: 1, priorityScore: -1 });
+recommendationSchema.index({ organizationId: 1, code: 1 });
+
 module.exports = createModel('Recommendation', recommendationSchema);
