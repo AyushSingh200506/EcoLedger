@@ -91,6 +91,11 @@ router.post('/me/members', requireRole('owner'), async (req, res, next) => {
     if (!name || !email || !password) {
       return res.status(400).json({ error: 'name, email, and password are required' });
     }
+    if (typeof role !== 'string' || !['owner', 'manager', 'viewer'].includes(role)) {
+      return res.status(400).json({
+        error: 'role must be one of: owner, manager, viewer',
+      });
+    }
     const passwordCheck = validatePassword(password, email);
     if (!passwordCheck.valid) {
       return res.status(400).json({ error: passwordCheck.error });
@@ -104,7 +109,7 @@ router.post('/me/members', requireRole('owner'), async (req, res, next) => {
       name,
       email: email.toLowerCase(),
       passwordHash,
-      role: ['owner', 'manager', 'viewer'].includes(role) ? role : 'manager',
+      role,
       organizationId: req.organizationId,
     });
     res.status(201).json({
