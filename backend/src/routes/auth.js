@@ -211,9 +211,18 @@ router.post('/refresh', refreshLimiter, async (req, res, next) => {
     const match = verifyRefreshTokenHash(refreshToken, user.refreshTokenHash);
     if (!match) return res.status(401).json({ error: 'Refresh token mismatch' });
 
+    const previousHash = user.refreshTokenHash;
     const tokens = issueTokens(user);
-    user.refreshTokenHash = hashRefreshToken(tokens.refreshToken);
-    await user.save();
+    const rotated = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        organizationId: user.organizationId,
+        refreshTokenHash: previousHash,
+      },
+      { $set: { refreshTokenHash: hashRefreshToken(tokens.refreshToken) } },
+      { upsert: false, returnDocument: 'after' }
+    );
+    if (!rotated) return res.status(401).json({ error: 'Refresh token mismatch' });
 
     res.json(tokens);
   } catch (err) {
