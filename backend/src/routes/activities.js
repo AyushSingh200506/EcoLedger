@@ -14,6 +14,9 @@ router.use(authenticate);
 
 router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
+    if (Object.hasOwn(req.body || {}, 'allowDuplicate') && typeof req.body.allowDuplicate !== 'boolean') {
+      return res.status(400).json({ error: 'allowDuplicate must be a boolean' });
+    }
     const {
       activityType,
       category,
@@ -27,7 +30,7 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       reportingPeriodKey,
       costAmount,
       notes,
-    } = req.body;
+    } = req.body || {};
 
     if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(Number(quantity)) || Number(quantity) < 0) {
       return res.status(400).json({ error: 'Quantity must be a non-negative number' });
@@ -38,7 +41,7 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
     });
 
     const trimmedInvNo = typeof invoiceNumber === 'string' ? invoiceNumber.trim() : '';
-    if (trimmedInvNo && !req.body.allowDuplicate) {
+    if (trimmedInvNo && req.body?.allowDuplicate !== true) {
       const existingInv = await Activity.findOne({
         organizationId: req.organizationId,
         reportingPeriodKey: validPeriod,

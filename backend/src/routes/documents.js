@@ -456,6 +456,9 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
     const scope = { _id: req.params.id, organizationId: req.organizationId };
     let doc = await Document.findOne(scope);
     if (!doc) return res.status(404).json({ error: 'Document not found' });
+    if (Object.hasOwn(req.body || {}, 'allowDuplicate') && typeof req.body.allowDuplicate !== 'boolean') {
+      return res.status(400).json({ error: 'allowDuplicate must be a boolean' });
+    }
 
     const key = String(req.organizationId) + ':' + String(doc._id);
     if (confirmingDocuments.has(key)) return res.status(409).json({ error: 'Document confirmation is in progress' });
@@ -474,7 +477,7 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
     if (doc.verificationStatus === 'verified' && !doc.linkedActivityId) {
       return res.status(409).json({ error: 'Verified document has no linked activity' });
     }
-    if (doc.isDuplicate && !req.body?.allowDuplicate) {
+    if (doc.isDuplicate && req.body?.allowDuplicate !== true) {
       return res.status(409).json({
         error: 'This invoice matches an existing uploaded document. Pass allowDuplicate=true to override to record it anyway.',
       });
@@ -512,7 +515,7 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       verificationStatus: 'pending', createdBy: req.user._id,
     });
 
-    if (resolvedInvoiceNo && !allowDuplicate && !doc.linkedActivityId) {
+    if (resolvedInvoiceNo && allowDuplicate !== true && !doc.linkedActivityId) {
       const existingInv = await Activity.findOne({
         organizationId: req.organizationId, reportingPeriodKey: period,
         activityType: resolvedActivityType, invoiceNumber: resolvedInvoiceNo,
