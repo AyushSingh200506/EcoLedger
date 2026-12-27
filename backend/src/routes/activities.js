@@ -259,15 +259,37 @@ router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) =>
     const scope = { _id: req.params.id, organizationId: req.organizationId };
     const existing = await Activity.findOne(scope);
     if (!existing) return res.status(404).json({ error: 'Activity not found' });
-    // A pending document can already hold the reservation used by confirmation.
-    const linked = await Document.findOne({ organizationId: req.organizationId, linkedActivityId: existing._id });
-    if (linked) {
+
+    const isLinkedActivity = (act, linkedDoc) =>
+      Boolean(linkedDoc) || Boolean(act?.documentId) || act?.sourceType === 'document';
+
+    // A pending or verified document can link to this activity via linkedActivityId, documentId, or sourceType.
+    const linked = await Document.findOne({ organizationId: req.organizationId, linkedActivityId: existing._id })
+      .select('_id')
+      .lean();
+    if (isLinkedActivity(existing, linked)) {
       return res.status(409).json({ error: 'Activity is linked to a document and cannot be deleted' });
     }
+
     const activity = await Activity.findOneAndDelete({
       ...scope,
+      documentId: null,
+      sourceType: { $ne: 'document' },
     });
-    if (!activity) return res.status(404).json({ error: 'Activity not found' });
+    if (!activity) {
+      const current = await Activity.findOne(scope).select('documentId sourceType').lean();
+      if (!current) return res.status(404).json({ error: 'Activity not found' });
+      const concurrentDoc = await Document.findOne({
+        organizationId: req.organizationId,
+        linkedActivityId: existing._id,
+      })
+        .select('_id')
+        .lean();
+      if (isLinkedActivity(current, concurrentDoc)) {
+        return res.status(409).json({ error: 'Activity is linked to a document and cannot be deleted' });
+      }
+      return res.status(409).json({ error: 'Activity state changed and cannot be deleted' });
+    }
 
     await Calculation.deleteOne({ organizationId: req.organizationId, activityId: activity._id });
     await logAudit({
