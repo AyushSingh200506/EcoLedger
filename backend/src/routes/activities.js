@@ -1,6 +1,7 @@
 const express = require('express');
 
 const Activity = require('../models/Activity');
+const Document = require('../models/Document');
 const Calculation = require('../models/Calculation');
 const EmissionFactor = require('../models/EmissionFactor');
 const { authenticate, requireRole } = require('../middleware/auth');
@@ -196,6 +197,15 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
     const activity = await Activity.findOne({ _id: req.params.id, organizationId: req.organizationId });
     if (!activity) return res.status(404).json({ error: 'Activity not found' });
 
+    if (activity.verificationStatus === 'pending') {
+      const reservation = await Document.findOne({
+        organizationId: req.organizationId, linkedActivityId: activity._id,
+      });
+      if (reservation) {
+        return res.status(409).json({ error: 'Activity is reserved for document confirmation and cannot be updated' });
+      }
+    }
+
     const { quantity, unit, costAmount, supplierName, notes, reportingPeriodKey } = req.body;
     if (quantity !== undefined) {
       if (Number(quantity) < 0) return res.status(400).json({ error: 'Quantity cannot be negative' });
@@ -243,9 +253,16 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
 
 router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
+    const scope = { _id: req.params.id, organizationId: req.organizationId };
+    const existing = await Activity.findOne(scope);
+    if (!existing) return res.status(404).json({ error: 'Activity not found' });
+    // A pending document can already hold the reservation used by confirmation.
+    const linked = await Document.findOne({ organizationId: req.organizationId, linkedActivityId: existing._id });
+    if (linked) {
+      return res.status(409).json({ error: 'Activity is linked to a document and cannot be deleted' });
+    }
     const activity = await Activity.findOneAndDelete({
-      _id: req.params.id,
-      organizationId: req.organizationId,
+      ...scope,
     });
     if (!activity) return res.status(404).json({ error: 'Activity not found' });
 
