@@ -1,4 +1,4 @@
-const PERIOD_REGEX = /^\d{4}-\d{2}$/;
+const PERIOD_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 const YEAR_REGEX = /^\d{4}$/;
 
 const COMMON_PASSWORDS = new Set([
@@ -54,9 +54,13 @@ function parsePeriodParam(raw, { required = false, fieldName = 'period' } = {}) 
 
   const normalized = String(raw).trim();
   if (!PERIOD_REGEX.test(normalized)) {
-    throw makeValidationError(`${fieldName} must be in YYYY-MM format`);
+    throw makeValidationError(`${fieldName} must be in YYYY-MM format (month 01-12)`);
   }
   return normalized;
+}
+
+function isValidCalendarPeriod(value) {
+  return typeof value === 'string' && PERIOD_REGEX.test(value.trim());
 }
 
 function coerceFilterString(raw, fieldName = 'filter', allowedValues = null) {
@@ -96,6 +100,7 @@ module.exports = {
   PERIOD_REGEX,
   YEAR_REGEX,
   COMMON_PASSWORDS,
+  isValidCalendarPeriod,
   validatePassword,
   parsePeriodParam,
   parseYearParam,

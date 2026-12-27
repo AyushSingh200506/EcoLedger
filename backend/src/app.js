@@ -81,6 +81,9 @@ for (const field of ['period', 'reportingPeriodKey', 'periodProduction.period', 
   validationMessages.add(`${field} is required and must match ${format} format`);
   validationMessages.add(`${field} must be a string in ${format} format`);
   validationMessages.add(`${field} must be in ${format} format`);
+  if (field !== 'year') {
+    validationMessages.add(`${field} must be in YYYY-MM format (month 01-12)`);
+  }
 }
 
 function publicError(err) {

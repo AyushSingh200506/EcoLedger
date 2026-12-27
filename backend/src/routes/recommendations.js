@@ -179,6 +179,7 @@ router.post('/generate', requireRole('owner', 'manager'), async (req, res, next)
 router.get('/', async (req, res, next) => {
   try {
     const requestedPeriod = parsePeriodParam(req.query.period);
+
     if (requestedPeriod) {
       const hasCalc = await Calculation.findOne({
         organizationId: req.organizationId,
@@ -190,27 +191,18 @@ router.get('/', async (req, res, next) => {
       if (!hasCalc) {
         return res.json([]);
       }
-      let periodRecs = await Recommendation.find({
+      const periodRecs = await Recommendation.find({
         organizationId: req.organizationId,
         reportingPeriod: requestedPeriod,
       })
         .sort({ priorityScore: -1 })
         .lean();
-      if (periodRecs.length === 0) {
-        periodRecs = await generateRecommendationsForPeriod(req.organizationId, requestedPeriod);
-      }
       return res.json(periodRecs);
     }
 
-    let recs = await Recommendation.find({ organizationId: req.organizationId })
+    const recs = await Recommendation.find({ organizationId: req.organizationId })
       .sort({ priorityScore: -1 })
       .lean();
-    if (recs.length === 0) {
-      const latestPeriod = await getLatestPeriod(req.organizationId);
-      if (latestPeriod) {
-        recs = await generateRecommendationsForPeriod(req.organizationId, latestPeriod);
-      }
-    }
     res.json(recs);
   } catch (err) {
     next(err);

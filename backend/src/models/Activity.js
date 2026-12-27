@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { createModel } = require('../config/createModel');
+const { PERIOD_REGEX } = require('../utils/validation');
 
 const activitySchema = new mongoose.Schema(
   {
@@ -21,7 +22,7 @@ const activitySchema = new mongoose.Schema(
     invoiceNumber: { type: String, trim: true, default: null },
     quantity: { type: Number, required: true, min: [0, 'Quantity cannot be negative'] },
     unit: { type: String, required: true, trim: true },
-    reportingPeriodKey: { type: String, required: true, match: /^\d{4}-\d{2}$/, index: true }, // e.g. 2026-11
+    reportingPeriodKey: { type: String, required: true, trim: true, match: PERIOD_REGEX, index: true }, // e.g. 2026-11
     reportingPeriod: {
       startDate: { type: Date },
       endDate: { type: Date },
@@ -80,6 +81,15 @@ function createValidationError(message) {
 }
 
 function normalizeAndValidateActivity(doc) {
+  if (
+    !doc.reportingPeriodKey ||
+    typeof doc.reportingPeriodKey !== 'string' ||
+    !PERIOD_REGEX.test(doc.reportingPeriodKey.trim())
+  ) {
+    throw createValidationError('reportingPeriodKey must be in YYYY-MM format (month 01-12)');
+  }
+  doc.reportingPeriodKey = doc.reportingPeriodKey.trim();
+
   if (doc.quantity === undefined || doc.quantity === null || Number.isNaN(Number(doc.quantity)) || Number(doc.quantity) < 0) {
     throw createValidationError('Quantity cannot be negative');
   }

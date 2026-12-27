@@ -1,9 +1,10 @@
 """Core carbon footprint calculation engine (Scope 1, 2, and 3)."""
 
 import calendar
+import re
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.carbon.factors import (
     convert_quantity,
@@ -48,6 +49,14 @@ class ActivityInput(BaseModel):
     reportingPeriod: str
     costAmount: float = 0.0
 
+    @field_validator("reportingPeriod")
+    @classmethod
+    def validate_reporting_period(cls, value: str) -> str:
+        cleaned = value.strip() if isinstance(value, str) else ""
+        if not _is_valid_calendar_period(cleaned):
+            raise ValueError("reportingPeriod must be in YYYY-MM format with calendar month 01-12")
+        return cleaned
+
 
 class CalculationResultItem(BaseModel):
     activityId: str
@@ -79,6 +88,13 @@ def _resolve_subtype(activity: ActivityInput) -> str:
     return ""
 
 
+CANONICAL_PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\Z")
+
+
+def _is_valid_calendar_period(value: Optional[str]) -> bool:
+    return isinstance(value, str) and bool(CANONICAL_PERIOD_RE.match(value.strip()))
+
+
 def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
     if not value:
         return None
@@ -95,12 +111,12 @@ def _parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
 
 
 def _parse_period_bounds(reporting_period: str) -> Tuple[Optional[datetime], Optional[datetime], Optional[int]]:
-    if not reporting_period:
+    if not _is_valid_calendar_period(reporting_period):
         return None, None, None
     parts = reporting_period.strip().split("-")
     try:
         year = int(parts[0])
-        month = int(parts[1]) if len(parts) >= 2 else 1
+        month = int(parts[1])
         last_day = calendar.monthrange(year, month)[1]
         start = datetime(year, month, 1, 0, 0, 0, tzinfo=timezone.utc)
         end = datetime(year, month, last_day, 23, 59, 59, tzinfo=timezone.utc)
@@ -211,6 +227,16 @@ def calculate_single_activity(
     activity: ActivityInput, factors: List[EmissionFactorInput], region: str = "India"
 ) -> CalculationResultItem:
     """Calculate emissions E = AD * EF for one activity with strict validation."""
+    if not _is_valid_calendar_period(activity.reportingPeriod):
+        return CalculationResultItem(
+            activityId=activity.activityId,
+            status="rejected_invalid_input",
+            errorMessage=f"Invalid reportingPeriod '{activity.reportingPeriod}'. Expected YYYY-MM with month 01-12.",
+            activityQuantity=activity.quantity,
+            activityUnit=activity.unit,
+            reportingPeriod=activity.reportingPeriod,
+        )
+
     if activity.quantity < 0:
         return CalculationResultItem(
             activityId=activity.activityId,

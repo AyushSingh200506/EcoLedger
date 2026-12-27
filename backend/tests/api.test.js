@@ -177,7 +177,7 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.ok(fs.existsSync(rep.body.filePath));
     fs.unlinkSync(rep.body.filePath);
 
-    // GET /recommendations auto-generates for latest period when empty
+    // GET /recommendations is read-only when empty; POST /recommendations/generate persists for latest period
     const pyStub = http.createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -221,6 +221,20 @@ describe('EcoLedger Backend API Integration Tests', () => {
     const prevPyUrl = process.env.PYTHON_SERVICE_URL;
     process.env.PYTHON_SERVICE_URL = `http://127.0.0.1:${pyStub.address().port}`;
     try {
+      const emptyRecRes = await request(app)
+        .get('/api/v1/recommendations')
+        .set('Authorization', `Bearer ${token}`);
+      assert.equal(emptyRecRes.status, 200);
+      assert.deepEqual(emptyRecRes.body, []);
+
+      const genRes = await request(app)
+        .post('/api/v1/recommendations/generate')
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      assert.equal(genRes.status, 200);
+      assert.equal(genRes.body.length, 1);
+      assert.equal(genRes.body[0].reportingPeriod, '2026-11');
+
       const recRes = await request(app)
         .get('/api/v1/recommendations')
         .set('Authorization', `Bearer ${token}`);

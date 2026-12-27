@@ -9,12 +9,13 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.carbon.factors import is_unit_compatible_with_activity, normalize_unit
 
 
 ALLOWED_EXTRACTED_UNITS = {"kWh", "MWh", "litre", "kL", "kg", "g", "tonne", "m3"}
+CANONICAL_PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\Z")
 
 
 class ExtractedInvoiceData(BaseModel):
@@ -35,6 +36,16 @@ class ExtractedInvoiceData(BaseModel):
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     extractionMethod: str = "deterministic_parser"
     warnings: List[str] = Field(default_factory=list)
+
+    @field_validator("billingMonth")
+    @classmethod
+    def validate_billing_month(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip() if isinstance(value, str) else ""
+        if not CANONICAL_PERIOD_RE.match(cleaned):
+            raise ValueError("billingMonth must be in YYYY-MM format with calendar month 01-12")
+        return cleaned
 
 
 EXTRACTION_PROMPT = """You are an AI data extraction service for EcoLedger (an MSME carbon accounting app).
@@ -167,7 +178,10 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         if month_match:
             val = month_match.group(1).strip()
             if re.match(r"^\d{4}-\d{2}$", val):
-                billing_month = val
+                if CANONICAL_PERIOD_RE.match(val):
+                    billing_month = val
+                else:
+                    warnings.append(f"Ignored invalid billing month '{val}'; expected YYYY-MM (01-12).")
             else:
                 for fmt in ("%B %Y", "%b %Y"):
                     try:
@@ -411,6 +425,11 @@ def _validate_llm_output(parsed: Any, extraction_method: str) -> Optional[Extrac
             return None
 
     clean: Dict[str, Any] = dict(parsed)
+    billing_month = clean.get("billingMonth")
+    if billing_month is not None:
+        if not isinstance(billing_month, str) or not CANONICAL_PERIOD_RE.match(billing_month.strip()):
+            return None
+        clean["billingMonth"] = billing_month.strip()
     clean["unit"] = norm_unit
     clean["extractionMethod"] = extraction_method
     try:

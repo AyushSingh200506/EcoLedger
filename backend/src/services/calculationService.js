@@ -2,6 +2,7 @@ const Activity = require('../models/Activity');
 const Calculation = require('../models/Calculation');
 const EmissionFactor = require('../models/EmissionFactor');
 const Organization = require('../models/Organization');
+const { PERIOD_REGEX } = require('../utils/validation');
 const {
   callCarbonCalculate,
   checkPythonHealth,
@@ -77,10 +78,11 @@ function serializeFactors(activeFactors) {
 }
 
 function getPeriodBoundsUtc(reportingPeriod) {
-  if (!reportingPeriod || !/^\d{4}-\d{2}$/.test(reportingPeriod)) {
+  const normalized = typeof reportingPeriod === 'string' ? reportingPeriod.trim() : '';
+  if (!normalized || !PERIOD_REGEX.test(normalized)) {
     return { start: null, end: null, year: null };
   }
-  const [yStr, mStr] = reportingPeriod.split('-');
+  const [yStr, mStr] = normalized.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
   const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -124,6 +126,19 @@ function convertActivityQuantity(quantity, fromUnit, toUnit) {
 
 function localCalculateActivity(activity, activeFactors, region = 'India') {
   const qty = Number(activity.quantity);
+  const periodKey = typeof activity.reportingPeriodKey === 'string' ? activity.reportingPeriodKey.trim() : '';
+  if (!PERIOD_REGEX.test(periodKey)) {
+    return {
+      activityId: String(activity._id),
+      status: 'rejected_invalid_input',
+      errorMessage: 'reportingPeriodKey must be in YYYY-MM format (month 01-12)',
+      activityQuantity: qty,
+      activityUnit: activity.unit,
+      emissionsValue: 0,
+      emissionsUnit: 'kgCO2e',
+      reportingPeriod: activity.reportingPeriodKey,
+    };
+  }
   if (Number.isNaN(qty) || qty < 0) {
     return {
       activityId: String(activity._id),
@@ -680,4 +695,6 @@ module.exports = {
   getPeriodProductionInfo,
   getLatestPeriod,
   getLatestCalculatedPeriod,
+  getPeriodBoundsUtc,
+  localCalculateActivity,
 };
