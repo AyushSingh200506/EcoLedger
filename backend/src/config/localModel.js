@@ -228,6 +228,22 @@ class LocalModel {
     this.validatorFn = validatorFn;
   }
 
+  // Inspect raw identities before the ordinary query's string coercion.
+  findRejectionEvidence(organizationId, documentId) {
+    if (this.name !== 'AuditLog') throw new Error('AuditLog model required');
+    const contains = (value, expected) => value === expected ||
+      (Array.isArray(value) && value.some(item => contains(item, expected)));
+    const entries = [];
+    for (const entry of getCollection(this.name)) {
+      if (contains(entry.organizationId, organizationId) && contains(entry.entityId, documentId) &&
+          contains(entry.action, 'DOCUMENT_REJECTED') && contains(entry.entityType, 'Document')) {
+        entries.push(clone(entry));
+        if (entries.length === 101) break;
+      }
+    }
+    return entries;
+  }
+
   _wrapDoc(raw) {
     const model = this;
     const doc = clone(raw);

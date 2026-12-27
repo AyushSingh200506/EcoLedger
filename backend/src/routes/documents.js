@@ -3,13 +3,17 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const multer = require('multer');
+const { Types } = require('mongoose');
 
+const { LocalModel } = require('../config/localModel');
 const Activity = require('../models/Activity');
+const AuditLog = require('../models/AuditLog');
 const Document = require('../models/Document');
+const User = require('../models/User');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
 const { runCalculations } = require('../services/calculationService');
-const { callOcrProcess, PythonServiceUnavailableError } = require('../services/pythonClient');
+const { callOcrProcess, PythonServiceUnavailableError, UNAVAILABLE_MESSAGE } = require('../services/pythonClient');
 const { parsePeriodParam } = require('../utils/validation');
 
 const router = express.Router();
@@ -27,6 +31,141 @@ const ALLOWED_UPLOAD_TYPES = {
   '.jpeg': ['image/jpeg', 'image/pjpeg'],
   '.csv': ['text/csv', 'application/csv', 'application/vnd.ms-excel'],
 };
+
+const EXTRACTION_FAILED = 'Document extraction service failed';
+const FILE_MISSING = 'Uploaded file missing from storage';
+const SAFE_PROCESSING_ERRORS = new Set([EXTRACTION_FAILED, FILE_MISSING, UNAVAILABLE_MESSAGE]);
+const REVIEW_REQUIRED = 'Some information could not be extracted. Please verify manually.';
+const REVIEW_WARNINGS = new Set([
+  'Invoice date not found; please verify date or billing month manually.',
+  'Computed electricity consumption from Current minus Previous meter reading; please verify.',
+  'Could not identify the document type; choose it manually',
+  'Could not confidently detect quantity; please enter manually.',
+]);
+
+// Older failures and OCR warnings can contain exception text. Filter the response
+// without rewriting saved evidence or discarding ordinary human rejection reasons.
+function publicDocument(doc, rejectionReason) {
+  const data = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+  const humanRejection = data.verificationStatus === 'rejected' &&
+    typeof rejectionReason === 'string' && data.errorMessage === rejectionReason;
+  if (data.errorMessage && !humanRejection && !SAFE_PROCESSING_ERRORS.has(data.errorMessage)) {
+    data.errorMessage = EXTRACTION_FAILED;
+  }
+  const rawWarnings = data.extractedData?.warnings;
+  if (rawWarnings != null) {
+    const warnings = Array.isArray(rawWarnings)
+      ? rawWarnings.map(warning => REVIEW_WARNINGS.has(warning) ? warning : REVIEW_REQUIRED)
+      : [REVIEW_REQUIRED];
+    data.extractedData = { ...data.extractedData, warnings };
+  }
+  return data;
+}
+
+// Local queries coerce values to strings, so recheck identities without coercion.
+function evidenceId(value) {
+  if (value instanceof Types.ObjectId) return value.toHexString();
+  return typeof value === 'string' && /^[a-f0-9]{24}$/.test(value) ? value : null;
+}
+
+function evidenceTime(value) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value !== 'string') return NaN;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value ? date.getTime() : NaN;
+}
+
+// Resolve chronology before comparing reasons. Neither query order nor random
+// local IDs can break a tie between conflicting reviews.
+function latestRejection(entries, orgId, docId, now) {
+  let latest;
+  let conflict = false;
+  for (const entry of entries) {
+    if (evidenceId(entry.organizationId) !== orgId || evidenceId(entry.entityId) !== docId ||
+        entry.action !== 'DOCUMENT_REJECTED' || entry.entityType !== 'Document') return null;
+
+    let time;
+    if (AuditLog instanceof LocalModel) {
+      const created = evidenceTime(entry.createdAt);
+      time = entry.timestamp === undefined ? created : evidenceTime(entry.timestamp);
+      if (entry.createdAt !== undefined && (!Number.isFinite(created) || created !== time)) return null;
+    } else {
+      time = evidenceTime(entry.timestamp);
+    }
+    if (!Number.isFinite(time) || time > now + 30000) return null;
+    const reviewer = evidenceId(entry.userId);
+    const reason = entry.details?.reason;
+    if (!latest || time > latest.time) {
+      latest = { time, reviewer, reason };
+      conflict = false;
+    } else if (time === latest.time && (reviewer !== latest.reviewer || reason !== latest.reason)) {
+      conflict = true;
+    }
+  }
+  return conflict ? null : latest;
+}
+
+async function rejectionReasons(rejected, orgId) {
+  const candidates = new Map();
+  const now = Date.now();
+  for (const doc of rejected) {
+    const id = evidenceId(doc._id);
+    let entries;
+    if (AuditLog instanceof LocalModel) {
+      entries = AuditLog.findRejectionEvidence(orgId, id);
+    } else {
+      // Read raw BSON so Mongoose cannot cast malformed identities into valid ones.
+      const identities = value => [value, new Types.ObjectId(value)];
+      entries = await AuditLog.collection.find({
+        organizationId: { $in: identities(orgId) },
+        entityId: { $in: identities(id) },
+        action: 'DOCUMENT_REJECTED',
+        entityType: 'Document',
+      }, { projection: {
+        organizationId: 1, entityId: 1, userId: 1, action: 1, entityType: 1, timestamp: 1, details: 1,
+      } }).limit(101).toArray();
+    }
+    // Overflow makes the entire document ambiguous, regardless of query order.
+    if (entries.length > 100) continue;
+    const latest = latestRejection(entries, orgId, id, now);
+    if (latest?.reviewer && latest.reason === doc.errorMessage) candidates.set(id, latest);
+  }
+  if (!candidates.size) return new Map();
+
+  // The audit records the actor and tenant at rejection. Current membership can
+  // rule out inconsistent evidence, but cannot prove historical membership.
+  const reviewerIds = new Set([...candidates.values()].map(entry => entry.reviewer));
+  const users = await User.find({ organizationId: orgId, _id: { $in: [...reviewerIds] } })
+    .select('organizationId role createdAt').lean();
+  const reviewers = new Map();
+  for (const user of users) {
+    if (evidenceId(user.organizationId) === orgId && ['owner', 'manager'].includes(user.role)) {
+      reviewers.set(evidenceId(user._id), evidenceTime(user.createdAt));
+    }
+  }
+  const reasons = new Map();
+  for (const [id, { reviewer, time, reason }] of candidates) {
+    if (reviewers.get(reviewer) <= time) reasons.set(id, reason);
+  }
+  return reasons;
+}
+
+async function publicDocuments(docs, organizationId) {
+  const orgId = evidenceId(organizationId);
+  const rejected = docs.filter(doc => doc.verificationStatus === 'rejected' &&
+    typeof doc.errorMessage === 'string' && doc.errorMessage.trim() &&
+    evidenceId(doc._id) && evidenceId(doc.organizationId) === orgId);
+  let reasons = new Map();
+  if (orgId && rejected.length) {
+    try {
+      reasons = await rejectionReasons(rejected, orgId);
+    } catch {
+      // Unavailable audit evidence must never expose an unverified message.
+      console.warn('[Documents] Rejection reason verification unavailable');
+    }
+  }
+  return docs.map(doc => publicDocument(doc, reasons.get(evidenceId(doc._id))));
+}
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
@@ -47,7 +186,8 @@ const upload = multer({
     if (allowedMimes && allowedMimes.includes(mime)) {
       cb(null, true);
     } else {
-      const err = new Error('Unsupported file type. Upload PDF, PNG, JPG, JPEG, or CSV with matching MIME type.');
+      const err = new Error('Unsupported file type');
+      err.code = 'UNSUPPORTED_UPLOAD_TYPE';
       err.status = 400;
       cb(err);
     }
@@ -106,7 +246,7 @@ router.get('/', async (req, res, next) => {
     const docs = await Document.find({ organizationId: req.organizationId })
       .sort({ createdAt: -1 })
       .lean();
-    res.json(docs);
+    res.json(await publicDocuments(docs, req.organizationId));
   } catch (err) {
     next(err);
   }
@@ -116,7 +256,8 @@ router.get('/:id', async (req, res, next) => {
   try {
     const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-    res.json(doc);
+    const [result] = await publicDocuments([doc], req.organizationId);
+    res.json(result);
   } catch (err) {
     next(err);
   }
@@ -133,7 +274,7 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
     const fullPath = path.join(UPLOADS_DIR, doc.file.storageKey);
     if (!fs.existsSync(fullPath)) {
       doc.processingStatus = 'failed';
-      doc.errorMessage = 'Uploaded file missing from storage';
+      doc.errorMessage = FILE_MISSING;
       await doc.save();
       return res.status(404).json({ error: doc.errorMessage });
     }
@@ -147,15 +288,16 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
       doc.documentType = result.extractedData?.documentType || doc.documentType;
       doc.errorMessage = null;
       await doc.save();
-      res.json(doc);
+      res.json(publicDocument(doc));
     } catch (err) {
+      const unavailable = err instanceof PythonServiceUnavailableError;
       doc.processingStatus = 'failed';
-      doc.errorMessage = err.message;
+      doc.errorMessage = unavailable ? UNAVAILABLE_MESSAGE : EXTRACTION_FAILED;
       await doc.save();
-      if (err instanceof PythonServiceUnavailableError || err.status === 503) {
-        return res.status(503).json({ error: err.message });
+      if (unavailable || err?.status === 503) {
+        return res.status(503).json({ error: doc.errorMessage });
       }
-      res.status(502).json({ error: 'Document extraction service failed', detail: doc.errorMessage, document: doc });
+      res.status(502).json({ error: EXTRACTION_FAILED, detail: doc.errorMessage, document: publicDocument(doc) });
     }
   } catch (err) {
     next(err);
@@ -165,10 +307,12 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
 router.get('/:id/status', async (req, res, next) => {
   try {
     const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId })
-      .select('processingStatus verificationStatus extractedData isDuplicate errorMessage')
+      .select('organizationId processingStatus verificationStatus extractedData isDuplicate errorMessage')
       .lean();
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-    res.json(doc);
+    const [result] = await publicDocuments([doc], req.organizationId);
+    delete result.organizationId;
+    res.json(result);
   } catch (err) {
     next(err);
   }
@@ -198,7 +342,7 @@ router.patch('/:id/reject', requireRole('owner', 'manager'), async (req, res, ne
       details: { reason },
     });
 
-    res.json(doc);
+    res.json(publicDocument(doc, reason));
   } catch (err) {
     next(err);
   }
@@ -317,11 +461,8 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       details: { documentId: doc._id, period },
     });
 
-    res.json({ document: doc, activity, summary });
+    res.json({ document: publicDocument(doc), activity, summary });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });

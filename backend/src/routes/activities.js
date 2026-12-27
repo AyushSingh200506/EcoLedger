@@ -95,9 +95,6 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
 
     res.status(201).json({ activity, calculation: calc, summary });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
@@ -170,9 +167,6 @@ router.get('/', async (req, res, next) => {
 
     res.json(enriched);
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
@@ -193,9 +187,6 @@ router.get('/:id', async (req, res, next) => {
     const calculation = enrichCalculationFactor(rawCalc, factorById);
     res.json({ ...activity, calculation });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
@@ -246,9 +237,6 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
 
     res.json({ activity, calculation, summary });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
@@ -272,9 +260,6 @@ router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) =>
 
     res.json({ message: 'Activity deleted' });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
