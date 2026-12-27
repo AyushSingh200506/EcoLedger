@@ -4,16 +4,17 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
+const AuditLog = require('../models/AuditLog');
 const User = require('../models/User');
 const Organization = require('../models/Organization');
 const { authenticate, getJwtSecret, getRefreshSecret } = require('../middleware/auth');
 const { isDemoModeEnabled } = require('../config/secrets');
-const { logAudit } = require('../services/auditService');
 const { seedDemoCompany, DEMO_EMAIL } = require('../services/seedService');
 const { getLatestCalculatedPeriod } = require('../services/calculationService');
 const { validatePassword } = require('../utils/validation');
 
 const router = express.Router();
+const registeringEmails = new Set();
 
 function createAuthLimiter(actionName) {
   return rateLimit({
@@ -65,6 +66,14 @@ function issueTokens(user) {
 }
 
 router.post('/register', registerLimiter, async (req, res, next) => {
+  const rawEmail = req.body?.email;
+  const normalizedEmail = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+  let emailLockAcquired = false;
+  let orgId = null;
+  let userId = null;
+  let auditId = null;
+  let registrationRequestId = null;
+
   try {
     const { name, email, password, companyName, city, state, productName, productUnit, monthlyCapacity } = req.body;
     if (!name || !email || !password || !companyName) {
@@ -76,12 +85,34 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       return res.status(400).json({ error: passwordCheck.error });
     }
 
-    const existing = await User.findOne({ email: String(email).trim().toLowerCase() });
+    const existing = await User.findOne({ email: normalizedEmail });
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists' });
     }
 
+    if (registeringEmails.has(normalizedEmail)) {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
+    registeringEmails.add(normalizedEmail);
+    emailLockAcquired = true;
+
+    const existingAfterLock = await User.findOne({ email: normalizedEmail });
+    if (existingAfterLock) {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
+
+    const candidateOrgId = crypto.randomBytes(12).toString('hex');
+    const candidateUserId = crypto.randomBytes(12).toString('hex');
+    const candidateAuditId = crypto.randomBytes(12).toString('hex');
+    registrationRequestId = crypto.randomBytes(16).toString('hex');
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const tokens = issueTokens({ _id: candidateUserId, organizationId: candidateOrgId, role: 'owner' });
+    const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
+
+    orgId = candidateOrgId;
     const org = await Organization.create({
+      _id: orgId,
       name: companyName,
       industry: 'manufacturing',
       address: { city: city || '', state: state || '', country: 'India' },
@@ -92,25 +123,26 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       },
     });
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    userId = candidateUserId;
     const user = await User.create({
+      _id: userId,
       name,
-      email: String(email).trim().toLowerCase(),
+      email: normalizedEmail,
       passwordHash,
       role: 'owner',
       organizationId: org._id,
+      refreshTokenHash,
     });
 
-    const tokens = issueTokens(user);
-    user.refreshTokenHash = hashRefreshToken(tokens.refreshToken);
-    await user.save();
-
-    await logAudit({
+    auditId = candidateAuditId;
+    await AuditLog.create({
+      _id: auditId,
       organizationId: org._id,
       userId: user._id,
       action: 'ORG_REGISTERED',
       entityType: 'Organization',
       entityId: org._id,
+      details: { registrationRequestId },
     });
 
     res.status(201).json({
@@ -120,7 +152,68 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       ...tokens,
     });
   } catch (err) {
+    if (userId && orgId) {
+      await (async () => {
+        const persistedUser = await User.findOne({ _id: userId, organizationId: orgId })
+          .select('_id organizationId')
+          .lean();
+        if (persistedUser) {
+          await User.deleteOne({ _id: userId, organizationId: orgId });
+        }
+      })().catch((rbErr) => {
+        console.error('[Auth] Registration rollback failed deleting User:', rbErr?.message);
+      });
+    }
+    if (orgId) {
+      await (async () => {
+        const persistedOrg = await Organization.findOne({ _id: orgId }).select('_id').lean();
+        if (persistedOrg) {
+          await Organization.deleteOne({ _id: orgId });
+        }
+      })().catch((rbErr) => {
+        console.error('[Auth] Registration rollback failed deleting Organization:', rbErr?.message);
+      });
+    }
+    if (auditId && userId && orgId) {
+      await (async () => {
+        const persistedAudit = await AuditLog.findOne({
+          _id: auditId,
+          organizationId: orgId,
+          userId,
+          action: 'ORG_REGISTERED',
+          entityType: 'Organization',
+          entityId: orgId,
+        })
+          .select('_id')
+          .lean();
+        if (persistedAudit) {
+          await AuditLog.create({
+            organizationId: orgId,
+            userId,
+            action: 'ORG_REGISTRATION_ROLLED_BACK',
+            entityType: 'Organization',
+            entityId: orgId,
+            details: {
+              registrationRequestId,
+              originalAuditId: auditId,
+              rolledBackUserId: userId,
+              rolledBackOrganizationId: orgId,
+              reason: 'Registration aborted after ambiguous ORG_REGISTERED audit write',
+            },
+          });
+        }
+      })().catch((rbErr) => {
+        console.error('[Auth] Registration audit compensation failed:', rbErr?.message);
+      });
+    }
+    if (err?.code === 11000 && !auditId) {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
     next(err);
+  } finally {
+    if (emailLockAcquired) {
+      registeringEmails.delete(normalizedEmail);
+    }
   }
 });
 
