@@ -24,7 +24,23 @@ app.use(
   })
 );
 app.use(express.json({ limit: '5mb' }));
-app.use(morgan('dev'));
+
+const logMounts = new Set([
+  '/api/v1/auth', '/api/v1/organizations', '/api/v1/documents', '/api/v1/activities',
+  '/api/v1/calculations', '/api/v1/recommendations', '/api/v1/reports', '/api/v1/passport',
+]);
+
+function logRoute(req) {
+  const route = req.route?.path;
+  if (typeof route !== 'string' || !route) return '[unmatched]';
+  // Express can restore the parent mount before the error handler runs.
+  const base = (req.baseUrl || '').toLowerCase();
+  if (base && !logMounts.has(base)) return '[unmatched]';
+  return base + route;
+}
+
+morgan.token('ecoledger-route', logRoute);
+app.use(morgan(':method :ecoledger-route :status :response-time ms - :res[content-length]'));
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'ecoledger-backend' });
@@ -63,8 +79,8 @@ app.use((err, req, res, next) => {
     status = 400;
   }
 
-  const code = err?.code || err?.name || 'Error';
-  console.error(`[API Error] ${req.method} ${req.originalUrl} -> ${status} (${code}): ${message}`);
+  const logStatus = Number.isInteger(status) ? status : '-';
+  console.error(`[API Error] ${req.method} ${logRoute(req)} -> ${logStatus}`);
   res.status(status).json({ error: message });
 });
 
