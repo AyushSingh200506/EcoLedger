@@ -32,6 +32,9 @@ const calculationSchema = new mongoose.Schema(
       sourceReference: { type: String, default: null },
       sourceStatus: { type: String, default: null },
       verificationStatus: { type: String, default: null },
+      geographicProxy: { type: Boolean, default: false },
+      ambiguousSelection: { type: Boolean, default: false },
+      ambiguousCodes: { type: [String], default: [] },
       dataQuality: { type: String, default: null },
     },
     emissions: {
@@ -40,6 +43,7 @@ const calculationSchema = new mongoose.Schema(
     },
     calculationMethod: { type: String, default: 'activity_based' },
     dataQuality: { type: String, enum: ['activity_based', 'estimated', 'supplier_specific'], default: 'activity_based' },
+    revisions: { type: [mongoose.Schema.Types.Mixed], default: [] },
     reportingPeriod: { type: String, required: true, trim: true, match: PERIOD_REGEX, index: true },
     calculatedAt: { type: Date, default: Date.now },
   },

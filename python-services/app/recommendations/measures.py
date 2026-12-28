@@ -60,6 +60,7 @@ class MeasureDefinition(BaseModel):
     category: str = Field(min_length=1)
     scope: int = Field(ge=1, le=3)
     group: Optional[str] = None
+    excludes: List[str] = Field(default_factory=list)
     feasibilityScore: float = Field(ge=0, le=100)
     problemTemplate: str = ""
     descriptionTemplate: str = ""

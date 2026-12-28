@@ -1,3 +1,4 @@
+const { preparePrivateMongo } = require('./support/preparePrivateMongo');
 // Focused R13 (H59) registration atomicity and unique-index concurrency tests on Mongoose.
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -65,6 +66,7 @@ describe('R13 Mongoose Registration Atomicity & E11000 Concurrency', () => {
     AuditLog = require('../src/models/AuditLog');
     Organization = require('../src/models/Organization');
     User = require('../src/models/User');
+    await preparePrivateMongo(process.env.MONGODB_URI);
     await connectDB();
     mongoReady = true;
   });

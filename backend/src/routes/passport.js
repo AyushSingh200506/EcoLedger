@@ -2,19 +2,41 @@ const express = require('express');
 
 const PassportLink = require('../models/PassportLink');
 const Report = require('../models/Report');
+const { parseShareTokenParam } = require('../utils/validation');
+const { findPassportLinkByToken } = require('../services/passportToken');
 
 const router = express.Router();
 
+function redactPublicPassportData(passportData) {
+  const safeActivityRows = Array.isArray(passportData.activityRows)
+    ? passportData.activityRows.map(({ supplierName, ...row }) => row)
+    : passportData.activityRows;
+  const safeEvidenceDocuments = Array.isArray(passportData.evidenceDocuments)
+    ? passportData.evidenceDocuments.map(
+        ({ originalName, invoiceNumber, supplierName, ...ev }) => ev
+      )
+    : passportData.evidenceDocuments;
+
+  return {
+    ...passportData,
+    activityRows: safeActivityRows,
+    evidenceDocuments: safeEvidenceDocuments,
+  };
+}
+
 router.get('/:token', async (req, res, next) => {
   try {
-    const link = await PassportLink.findOne({ token: req.params.token }).lean();
+    const rawToken = parseShareTokenParam(req.params.token, 'token');
+    const link = await findPassportLinkByToken(PassportLink, rawToken, {}, { lean: true });
     if (!link) {
       return res.status(404).json({ error: 'Passport share link not found' });
     }
     if (link.revokedAt) {
       return res.status(410).json({ error: 'Passport share link has been revoked' });
     }
-    if (new Date(link.expiresAt) < new Date()) {
+    if (!(link.expiresAt instanceof Date) ||
+        !Number.isFinite(link.expiresAt.getTime()) ||
+        link.expiresAt.getTime() <= Date.now()) {
       return res.status(410).json({ error: 'Passport share link has expired' });
     }
 
@@ -27,9 +49,12 @@ router.get('/:token', async (req, res, next) => {
     if (!report || !report.passportData) {
       return res.status(404).json({ error: 'Passport report data not found' });
     }
+    if (report.status === 'superseded') {
+      return res.status(410).json({ error: 'Passport share link refers to a superseded report' });
+    }
 
     res.json({
-      ...report.passportData,
+      ...redactPublicPassportData(report.passportData),
       expiresAt: link.expiresAt,
       readOnly: true,
     });

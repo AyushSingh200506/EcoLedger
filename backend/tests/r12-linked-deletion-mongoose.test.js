@@ -1,3 +1,4 @@
+const { preparePrivateMongo } = require('./support/preparePrivateMongo');
 // Focused R12 (H57) document-linked activity deletion tests on Mongoose.
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -63,6 +64,7 @@ describe('R12 Mongoose Document-Linked Activity Deletion Protection', () => {
     Document = require('../src/models/Document');
     Organization = require('../src/models/Organization');
     User = require('../src/models/User');
+    await preparePrivateMongo(process.env.MONGODB_URI);
     await connectDB();
     mongoReady = true;
 

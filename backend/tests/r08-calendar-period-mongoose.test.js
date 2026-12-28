@@ -1,3 +1,4 @@
+const { preparePrivateMongo } = require('./support/preparePrivateMongo');
 // Focused Mongoose schema parity tests for R08 canonical calendar period & whitespace policy.
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -55,6 +56,7 @@ describe('R08 Mongoose Schema Calendar Period & Whitespace Parity', () => {
     PassportLink = require('../src/models/PassportLink');
     Recommendation = require('../src/models/Recommendation');
     Report = require('../src/models/Report');
+    await preparePrivateMongo(process.env.MONGODB_URI);
     await connectDB();
     mongoReady = true;
   });

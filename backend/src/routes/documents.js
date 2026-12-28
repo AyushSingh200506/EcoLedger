@@ -7,6 +7,7 @@ const { Types } = require('mongoose');
 
 const { LocalModel } = require('../config/localModel');
 const Activity = require('../models/Activity');
+const Calculation = require('../models/Calculation');
 const AuditLog = require('../models/AuditLog');
 const Document = require('../models/Document');
 const User = require('../models/User');
@@ -14,14 +15,39 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
 const { runCalculations } = require('../services/calculationService');
 const { callOcrProcess, PythonServiceUnavailableError, UNAVAILABLE_MESSAGE } = require('../services/pythonClient');
-const { parsePeriodParam } = require('../utils/validation');
+const {
+  parsePeriodParam,
+  parseObjectIdParam,
+  requireObjectBody,
+  parseOptionalString,
+  parseNonNegativeNumber,
+  parseOptionalBoolean,
+} = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
 
-const UPLOADS_DIR = path.join(__dirname, '..', '..', 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+const DEFAULT_UPLOADS_DIR = path.join(__dirname, '..', '..', 'uploads');
+
+function getUploadsDir() {
+  const dir = process.env.UPLOAD_DIR ? path.resolve(process.env.UPLOAD_DIR) : DEFAULT_UPLOADS_DIR;
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function resolveSafeUploadPath(storageKey) {
+  const uploadsDir = getUploadsDir();
+  const safeKey = path.basename(String(storageKey || ''));
+  if (!safeKey || safeKey !== String(storageKey || '').trim()) {
+    return null;
+  }
+  const fullPath = path.resolve(uploadsDir, safeKey);
+  if (!fullPath.startsWith(uploadsDir + path.sep) && fullPath !== uploadsDir) {
+    return null;
+  }
+  return fullPath;
 }
 
 const ALLOWED_UPLOAD_TYPES = {
@@ -43,12 +69,57 @@ const REVIEW_WARNINGS = new Set([
   'Could not confidently detect quantity; please enter manually.',
 ]);
 
+function retryConfirmationPayload(activity, doc) {
+  return {
+    activityType: activity.activityType,
+    subType: activity.subType || null,
+    fuelType: activity.fuelType || null,
+    materialType: activity.materialType || null,
+    supplierName: activity.supplierName || null,
+    invoiceNumber: activity.invoiceNumber || null,
+    quantity: activity.quantity,
+    unit: activity.unit,
+    reportingPeriodKey: activity.reportingPeriodKey,
+    amount: Number(activity.cost?.amount ?? 0),
+    ...(activity.allowDuplicate || doc?.isDuplicate ? { allowDuplicate: true } : {}),
+  };
+}
+
 // Older failures and OCR warnings can contain exception text. Filter the response
 // without rewriting saved evidence or discarding ordinary human rejection reasons.
-function publicDocument(doc, rejectionReason) {
+function publicDocument(doc, rejectionReason, linkedActivity) {
   const data = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
-  // A pending link reserves an activity ID until confirmation completes.
-  if (data.verificationStatus === 'pending' && data.linkedActivityId) data.linkedActivityId = null;
+  const linkedId = evidenceId(data.linkedActivityId);
+  const hasPendingLink = Boolean(
+    linkedActivity &&
+    linkedActivity.verificationStatus === 'pending' &&
+    (!linkedActivity.documentId || evidenceId(linkedActivity.documentId) === evidenceId(data._id))
+  );
+  const isMissingLinkedActivity = data.verificationStatus === 'verified' && Boolean(linkedId) && linkedActivity === null;
+  const isMismatchedVerifiedActivity = data.verificationStatus === 'verified' && Boolean(linkedId) &&
+    Boolean(linkedActivity && (
+      linkedActivity.verificationStatus !== 'verified' ||
+      (linkedActivity.documentId && evidenceId(linkedActivity.documentId) !== evidenceId(data._id))
+    ));
+  const confirmationIncomplete =
+    isMissingLinkedActivity ||
+    isMismatchedVerifiedActivity ||
+    (data.verificationStatus === 'pending' && hasPendingLink);
+
+  // Never present a confirmation as complete until both Document and Activity are verified.
+  if (confirmationIncomplete) {
+    data.verificationStatus = 'pending';
+    data.linkedActivityId = null;
+    data.confirmationIncomplete = true;
+    data.confirmationStatus = 'incomplete';
+    if (linkedActivity && linkedActivity.verificationStatus === 'pending') {
+      data.pendingConfirmation = retryConfirmationPayload(linkedActivity, data);
+    }
+  } else if (data.verificationStatus === 'pending' && data.linkedActivityId) {
+    // A pending link reserves an activity ID until confirmation completes.
+    data.linkedActivityId = null;
+  }
+  delete data.rawText;
   const humanRejection = data.verificationStatus === 'rejected' &&
     typeof rejectionReason === 'string' && data.errorMessage === rejectionReason;
   if (data.errorMessage && !humanRejection && !SAFE_PROCESSING_ERRORS.has(data.errorMessage)) {
@@ -154,6 +225,17 @@ async function rejectionReasons(rejected, orgId) {
 
 async function publicDocuments(docs, organizationId) {
   const orgId = evidenceId(organizationId);
+  const linkedIds = [...new Set(docs.map(doc => evidenceId(doc.linkedActivityId)).filter(Boolean))];
+  let activitiesById = new Map();
+  if (orgId && linkedIds.length > 0) {
+    const linkedActivities = await Activity.find({
+      organizationId: orgId,
+      _id: { $in: linkedIds },
+    })
+      .select('_id documentId activityType subType fuelType materialType supplierName invoiceNumber quantity unit reportingPeriodKey cost verificationStatus allowDuplicate')
+      .lean();
+    activitiesById = new Map(linkedActivities.map(act => [evidenceId(act._id), act]));
+  }
   const rejected = docs.filter(doc => doc.verificationStatus === 'rejected' &&
     typeof doc.errorMessage === 'string' && doc.errorMessage.trim() &&
     evidenceId(doc._id) && evidenceId(doc.organizationId) === orgId);
@@ -166,11 +248,15 @@ async function publicDocuments(docs, organizationId) {
       console.warn('[Documents] Rejection reason verification unavailable');
     }
   }
-  return docs.map(doc => publicDocument(doc, reasons.get(evidenceId(doc._id))));
+  return docs.map((doc) => {
+    const linkedId = evidenceId(doc.linkedActivityId);
+    const linkedActivity = linkedId ? (activitiesById.get(linkedId) || null) : undefined;
+    return publicDocument(doc, reasons.get(evidenceId(doc._id)), linkedActivity);
+  });
 }
 
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
+  destination: (req, file, cb) => cb(null, getUploadsDir()),
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
     const safeExt = Object.prototype.hasOwnProperty.call(ALLOWED_UPLOAD_TYPES, ext) ? ext : '';
@@ -196,13 +282,57 @@ const upload = multer({
   },
 });
 
+function hasValidMagicBytes(ext, buf) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return false;
+  if (ext === '.pdf') {
+    return buf.subarray(0, 5).toString('ascii') === '%PDF-';
+  }
+  if (ext === '.png') {
+    return buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&
+      buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === '.csv') {
+    if (buf.includes(0) || buf.subarray(0, 5).toString('ascii') === '%PDF-') {
+      return false;
+    }
+    const head = buf.subarray(0, 512).toString('utf8').trimStart().toLowerCase();
+    if (/^<(?:!doctype|html|svg|script|\?xml)\b/.test(head)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function cleanupTempUpload(file) {
+  if (file?.path && fs.existsSync(file.path)) {
+    try {
+      fs.unlinkSync(file.path);
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
 router.post('/upload', requireRole('owner', 'manager'), upload.single('file'), async (req, res, next) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No file uploaded' });
     }
+    if (req.body?.documentType !== undefined && req.body?.documentType !== null && typeof req.body.documentType !== 'string') {
+      cleanupTempUpload(req.file);
+      return res.status(400).json({ error: 'documentType must be a string' });
+    }
 
+    const ext = path.extname(req.file.originalname || '').toLowerCase();
     const fileBuf = fs.readFileSync(req.file.path);
+    if (!hasValidMagicBytes(ext, fileBuf)) {
+      cleanupTempUpload(req.file);
+      return res.status(400).json({ error: 'Uploaded file contents do not match the declared file type.' });
+    }
     const fileHash = crypto.createHash('sha256').update(fileBuf).digest('hex');
 
     // Duplicate invoice detection within same organization
@@ -239,6 +369,7 @@ router.post('/upload', requireRole('owner', 'manager'), upload.single('file'), a
 
     res.status(201).json(doc);
   } catch (err) {
+    cleanupTempUpload(req.file);
     next(err);
   }
 });
@@ -256,7 +387,8 @@ router.get('/', async (req, res, next) => {
 
 router.get('/:id', async (req, res, next) => {
   try {
-    const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const documentId = parseObjectIdParam(req.params.id, 'documentId');
+    const doc = await Document.findOne({ _id: documentId, organizationId: req.organizationId }).lean();
     if (!doc) return res.status(404).json({ error: 'Document not found' });
     const [result] = await publicDocuments([doc], req.organizationId);
     res.json(result);
@@ -267,7 +399,9 @@ router.get('/:id', async (req, res, next) => {
 
 router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const scope = { _id: req.params.id, organizationId: req.organizationId };
+    const documentId = parseObjectIdParam(req.params.id, 'documentId');
+    requireObjectBody(req, { allowEmpty: true });
+    const scope = { _id: documentId, organizationId: req.organizationId };
     const doc = await Document.findOneAndUpdate(
       { ...scope, verificationStatus: 'pending', linkedActivityId: null,
         processingStatus: { $in: ['uploaded', 'completed', 'failed'] } },
@@ -285,8 +419,8 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
       return updated;
     };
 
-    const fullPath = path.join(UPLOADS_DIR, doc.file.storageKey);
-    if (!fs.existsSync(fullPath)) {
+    const fullPath = resolveSafeUploadPath(doc.file?.storageKey);
+    if (!fullPath || !fs.existsSync(fullPath)) {
       await finish({ processingStatus: 'failed', errorMessage: FILE_MISSING });
       return res.status(404).json({ error: FILE_MISSING });
     }
@@ -319,8 +453,9 @@ router.post('/:id/process', requireRole('owner', 'manager'), async (req, res, ne
 
 router.get('/:id/status', async (req, res, next) => {
   try {
-    const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId })
-      .select('organizationId processingStatus verificationStatus extractedData isDuplicate errorMessage')
+    const documentId = parseObjectIdParam(req.params.id, 'documentId');
+    const doc = await Document.findOne({ _id: documentId, organizationId: req.organizationId })
+      .select('organizationId processingStatus verificationStatus linkedActivityId extractedData isDuplicate errorMessage')
       .lean();
     if (!doc) return res.status(404).json({ error: 'Document not found' });
     const [result] = await publicDocuments([doc], req.organizationId);
@@ -333,7 +468,12 @@ router.get('/:id/status', async (req, res, next) => {
 
 router.patch('/:id/reject', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const doc = await Document.findOne({ _id: req.params.id, organizationId: req.organizationId });
+    const documentId = parseObjectIdParam(req.params.id, 'documentId');
+    const body = requireObjectBody(req, { allowEmpty: true });
+    if (body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') {
+      return res.status(400).json({ error: 'reason must be a string' });
+    }
+    const doc = await Document.findOne({ _id: documentId, organizationId: req.organizationId });
     if (!doc) return res.status(404).json({ error: 'Document not found' });
     if (doc.verificationStatus === 'verified' || doc.linkedActivityId) {
       return res.status(409).json({ error: 'Already verified document cannot be marked rejected' });
@@ -342,8 +482,8 @@ router.patch('/:id/reject', requireRole('owner', 'manager'), async (req, res, ne
       return res.status(409).json({ error: 'Document is currently processing' });
     }
 
-    const reason = typeof req.body?.reason === 'string' && req.body.reason.trim()
-      ? req.body.reason.trim()
+    const reason = typeof body.reason === 'string' && body.reason.trim()
+      ? body.reason.trim()
       : 'Rejected during human review';
     const rejected = await Document.findOneAndUpdate(
       { _id: doc._id, organizationId: req.organizationId, linkedActivityId: null,
@@ -384,10 +524,16 @@ async function normalizedActivity(input) {
 }
 
 const confirmationFields = ['activityType', 'category', 'subType', 'fuelType', 'materialType',
-  'supplierName', 'invoiceNumber', 'quantity', 'unit', 'reportingPeriodKey', 'sourceType'];
+  'supplierName', 'invoiceNumber', 'normalizedInvoiceNumber', 'quantity', 'unit',
+  'reportingPeriodKey', 'sourceType', 'allowDuplicate'];
 
 function sameConfirmation(activity, expected) {
-  return confirmationFields.every(key => (activity[key] ?? null) === (expected[key] ?? null)) &&
+  return confirmationFields.every((key) => {
+    if (key === 'allowDuplicate') {
+      return Boolean(activity[key]) === Boolean(expected[key]);
+    }
+    return (activity[key] ?? null) === (expected[key] ?? null);
+  }) &&
     Number(activity.cost?.amount ?? 0) === Number(expected.cost?.amount ?? 0) &&
     (activity.cost?.currency || 'INR') === (expected.cost?.currency || 'INR');
 }
@@ -453,12 +599,14 @@ async function ensureConfirmationAudit(activity, doc, organizationId, period, in
 router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, next) => {
   let lock;
   try {
-    const scope = { _id: req.params.id, organizationId: req.organizationId };
+    const documentId = parseObjectIdParam(req.params.id, 'documentId');
+    const body = requireObjectBody(req);
+    if (Object.hasOwn(body, 'allowDuplicate')) {
+      parseOptionalBoolean(body.allowDuplicate, 'allowDuplicate');
+    }
+    const scope = { _id: documentId, organizationId: req.organizationId };
     let doc = await Document.findOne(scope);
     if (!doc) return res.status(404).json({ error: 'Document not found' });
-    if (Object.hasOwn(req.body || {}, 'allowDuplicate') && typeof req.body.allowDuplicate !== 'boolean') {
-      return res.status(400).json({ error: 'allowDuplicate must be a boolean' });
-    }
 
     const key = String(req.organizationId) + ':' + String(doc._id);
     if (confirmingDocuments.has(key)) return res.status(409).json({ error: 'Document confirmation is in progress' });
@@ -482,26 +630,48 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
         error: 'This invoice matches an existing uploaded document. Pass allowDuplicate=true to override to record it anyway.',
       });
     }
-
-    const { activityType, subType, fuelType, materialType, quantity, unit,
-      reportingPeriodKey, amount, supplierName, invoiceNumber, allowDuplicate } = req.body || {};
-    const numericQty = Number(quantity);
-    if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(numericQty) || numericQty < 0) {
-      return res.status(400).json({ error: 'Valid non-negative quantity is required' });
+    if (doc.processingStatus === 'uploaded') {
+      return res.status(400).json({ error: 'Document must be processed before confirmation.' });
     }
+
+    const { activityType, category, subType, fuelType, materialType, quantity, unit,
+      reportingPeriodKey, amount, supplierName, invoiceNumber, allowDuplicate } = body;
+    parseOptionalString(activityType, 'activityType', { allowNull: true });
+    parseOptionalString(category, 'category', { allowNull: true });
+    parseOptionalString(subType, 'subType', { allowNull: true });
+    parseOptionalString(fuelType, 'fuelType', { allowNull: true });
+    parseOptionalString(materialType, 'materialType', { allowNull: true });
+    parseOptionalString(supplierName, 'supplierName', { allowNull: true });
+    parseOptionalString(invoiceNumber, 'invoiceNumber', { allowNull: true });
+    parseOptionalString(unit, 'unit', { allowNull: true });
+    if (reportingPeriodKey !== undefined && reportingPeriodKey !== null && typeof reportingPeriodKey !== 'string') {
+      return res.status(400).json({ error: 'reportingPeriodKey must be a string in YYYY-MM format' });
+    }
+    const numericQty = parseNonNegativeNumber(quantity, 'quantity', {
+      required: true,
+      allowEmpty: false,
+      message: 'Valid non-negative quantity is required',
+    });
     const period = parsePeriodParam(reportingPeriodKey || doc.extractedData?.billingMonth ||
       new Date().toISOString().slice(0, 7), { required: true, fieldName: 'reportingPeriodKey' });
     const resolvedActivityType = activityType || doc.extractedData?.activityType || 'electricity';
     const resolvedInvoiceNo = String(invoiceNumber || doc.extractedData?.invoiceNumber || '').trim();
-    const costAmount = Number(amount ?? doc.extractedData?.amount ?? 0);
-    if (!Number.isFinite(costAmount) || costAmount < 0) {
-      return res.status(400).json({ error: 'Valid non-negative amount is required' });
-    }
+    const costAmount =
+      amount !== undefined && amount !== null && amount !== ''
+        ? parseNonNegativeNumber(amount, 'amount', {
+            required: true,
+            allowEmpty: false,
+            message: 'Valid non-negative amount is required',
+          })
+        : parseNonNegativeNumber(doc.extractedData?.amount ?? 0, 'amount', {
+            required: true,
+            allowEmpty: false,
+            message: 'Valid non-negative amount is required',
+          });
     const input = await normalizedActivity({
       organizationId: req.organizationId,
       activityType: resolvedActivityType,
-      category: resolvedActivityType === 'fuel' ? 'stationary_combustion'
-        : resolvedActivityType === 'purchased_material' ? 'purchased_goods' : 'purchased_electricity',
+      category: category || doc.extractedData?.category || null,
       subType: subType || fuelType || materialType || doc.extractedData?.subType || (resolvedActivityType === 'electricity' ? 'grid' : ''),
       fuelType: fuelType || doc.extractedData?.fuelType || null,
       materialType: materialType || doc.extractedData?.materialType || null,
@@ -512,13 +682,17 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       reportingPeriodKey: period,
       cost: { amount: costAmount, currency: 'INR' },
       sourceType: 'document', documentId: doc._id,
+      allowDuplicate: allowDuplicate === true,
       verificationStatus: 'pending', createdBy: req.user._id,
     });
 
-    if (resolvedInvoiceNo && allowDuplicate !== true && !doc.linkedActivityId) {
+    if (input.normalizedInvoiceNumber && allowDuplicate !== true && !doc.linkedActivityId) {
       const existingInv = await Activity.findOne({
-        organizationId: req.organizationId, reportingPeriodKey: period,
-        activityType: resolvedActivityType, invoiceNumber: resolvedInvoiceNo,
+        organizationId: req.organizationId,
+        reportingPeriodKey: period,
+        activityType: resolvedActivityType,
+        normalizedInvoiceNumber: input.normalizedInvoiceNumber,
+        allowDuplicate: false,
       }).lean();
       if (existingInv) {
         return res.status(409).json({
@@ -532,7 +706,7 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       const reservedId = crypto.randomBytes(12).toString('hex');
       const reserved = await Document.findOneAndUpdate(
         { ...scope, verificationStatus: 'pending', linkedActivityId: null,
-          processingStatus: { $in: ['uploaded', 'completed'] } },
+          processingStatus: 'completed' },
         { $set: { linkedActivityId: reservedId } }, { new: true, upsert: false }
       );
       if (!reserved) return res.status(409).json({ error: 'Document state changed' });
@@ -563,7 +737,24 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
       } catch (err) {
         // A failed acknowledgement may follow a successful insert.
         activity = await Activity.findOne(activityScope);
-        if (!activity) throw err;
+        if (!activity) {
+          if (err?.code === 11000) {
+            await Document.findOneAndUpdate(
+              {
+                _id: doc._id,
+                organizationId: req.organizationId,
+                verificationStatus: 'pending',
+                linkedActivityId: doc.linkedActivityId,
+              },
+              { $set: { linkedActivityId: null } },
+              { new: true }
+            ).catch(() => {});
+            return res.status(409).json({
+              error: 'An activity for invoice ' + resolvedInvoiceNo + ' already exists in ' + period + '. Pass allowDuplicate=true to override.',
+            });
+          }
+          throw err;
+        }
       }
     }
     if (activity.sourceType !== 'document' || !sameConfirmation(activity, input) ||
@@ -575,7 +766,7 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
     if (doc.verificationStatus !== 'verified') {
       verified = await Document.findOneAndUpdate(
         { ...scope, verificationStatus: 'pending', linkedActivityId: doc.linkedActivityId,
-          processingStatus: { $in: ['uploaded', 'completed'] } },
+          processingStatus: 'completed' },
         { $set: { verificationStatus: 'verified' } }, { new: true, upsert: false }
       );
       if (!verified) throw Object.assign(new Error('Document state changed'), { status: 409 });
@@ -602,7 +793,8 @@ router.patch('/:id/confirm', requireRole('owner', 'manager'), async (req, res, n
     const summary = await runCalculations({
       organizationId: req.organizationId, period, recalculate: false, markPendingOnOutage: true,
     });
-    res.json({ document: publicDocument(verified), activity, summary });
+    const calculation = await Calculation.findOne({ organizationId: req.organizationId, activityId: activity._id }).lean();
+    res.json({ document: publicDocument(verified, undefined, activity), activity, calculation, summary });
   } catch (err) {
     next(err);
   } finally {

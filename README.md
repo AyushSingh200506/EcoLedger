@@ -37,7 +37,7 @@ Indian manufacturing MSMEs face growing buyer requests for product and facility 
                                          | Optional: Mongoose when MONGODB_URI is set
 ```
 
-- **Storage**: Uses a zero-setup persisted JSON store (`backend/data/ecoledger-db.json` via `backend/src/config/localModel.js`) by default; connects to MongoDB via Mongoose only when `MONGODB_URI` is set.
+- **Storage**: Local development defaults to a persisted JSON store (`backend/data/ecoledger-db.json` via `backend/src/config/localModel.js`). Production requires MongoDB via `MONGODB_URI` and refuses local fallback.
 
 ```text
 EcoLedger/
@@ -53,7 +53,7 @@ EcoLedger/
 
 - **Node.js & npm** (no `engines` pin in `package.json`; verified with Node `v24.10.0`).
 - **Python 3 + `pip`** (verified with Python `3.14.3`; dependencies pinned in `python-services/requirements.txt`).
-- **MongoDB / Atlas** (optional; only needed if setting `MONGODB_URI`).
+- **MongoDB / Atlas** (optional for local development, required for production).
 
 ## How to Run
 
@@ -87,7 +87,7 @@ py -3 -m venv .venv
 pip install -r requirements.txt
 $env:APP_ENV="development"
 $env:INTERNAL_SERVICE_SECRET="<your-generated-32+-char-secret>"
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 macOS / Linux:
@@ -99,7 +99,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 export APP_ENV=development
 export INTERNAL_SERVICE_SECRET="<your-generated-32+-char-secret>"
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
 #### Terminal 2 — Express Backend (`localhost:5000`)
@@ -140,7 +140,7 @@ npm run dev
 
 ## Shared database (MongoDB Atlas)
 
-The default setup needs no database—EcoLedger stores data in `backend/data/ecoledger-db.json` via `backend/src/config/localModel.js`. When multiple people want to share one database, set `MONGODB_URI` in `backend/.env`:
+Local development can use the JSON store in `backend/data/ecoledger-db.json` via `backend/src/config/localModel.js`. Production requires MongoDB and refuses local fallback. To share a database, configure `MONGODB_URI` in the backend environment.
 
 1. Create a free **M0** cluster in MongoDB Atlas and create a database user under **Database Access**.
 2. In **Network Access**, add the IP addresses of every teammate (or your local testing IP).
@@ -150,7 +150,7 @@ The default setup needs no database—EcoLedger stores data in `backend/data/eco
    ```
    If the password contains special characters (`@`, `:`, `/`, `?`, `#`, `%`, `&`, `+`), URL-encode them first (for example via `encodeURIComponent(password)` in Node.js).
 4. Add `MONGODB_URI=...` **only** to `backend/.env` (`.gitignore` already excludes `.env`; never commit `MONGODB_URI` or passwords).
-5. Verify the connection without printing any secret:
+5. Verify the connection without printing the URI. `dbCheck.js` connects through the normal database initialization path, which can initialize indexes and modify database state. Use an authorized database and review the target before running it:
    ```bash
    npm run db:check --prefix backend
    ```
@@ -164,27 +164,31 @@ Every environment variable read via `process.env` (`backend`) or `os.getenv` (`p
 | `PORT` | Optional | `5000` | Express server port (`backend`). |
 | `NODE_ENV` | Optional | `development` | Enables strict secret checks and disables default demo mode when `production`. |
 | `APP_ENV` | Optional | `""` | In Python, `development` permits empty `INTERNAL_SERVICE_SECRET`; otherwise missing secret returns `503`. |
-| `DEMO_MODE` | Optional | `true` (dev) / `false` (prod) | Controls `/api/v1/auth/demo` and demo seeding (`!== 'false'` in non-prod; `=== 'true'` in prod). |
+| `DEMO_MODE` | Optional | `true` (development only) | Demo login requires explicit opt-in and a matching demo journal. Disabled in staging and production. |
 | `INTERNAL_SERVICE_SECRET` | Prod required | Shared dev secret | `>=32`-char secret shared between Express (`X-Internal-Secret`) and FastAPI. |
 | `JWT_ACCESS_SECRET` | Prod required | Saved in `.dev-secrets.json` | `>=32`-char HMAC secret for access JWTs (`backend`). |
 | `JWT_REFRESH_SECRET` | Prod required | Saved in `.dev-secrets.json` | `>=32`-char HMAC secret for refresh JWTs (`backend`). |
 | `JWT_EXPIRES_IN` | Optional | `1d` | Access JWT lifetime. |
 | `JWT_REFRESH_EXPIRES_IN` | Optional | `7d` | Refresh JWT lifetime. |
 | `DEV_SECRETS_FILE` | Optional | `backend/.dev-secrets.json` | Path where non-production secrets are cached across restarts. |
-| `MONGODB_URI` | Optional | `""` | Enables Mongoose + MongoDB/Atlas when set; omitted uses `localModel.js`. |
-| `USE_IN_MEMORY_DB` | Optional | `false` | Forces local store (`localModel.js`) even if `MONGODB_URI` is set. |
+| `MONGODB_URI` | Required in production | `""` | Enables Mongoose and MongoDB/Atlas. Local development can omit it to use the persisted JSON store. |
+| `USE_IN_MEMORY_DB` | Tests only | `false` | Forces the local model in tests. Production and normal development reject this setting. |
 | `LOCAL_DB_FILE` | Optional | `backend/data/ecoledger-db.json` | Custom JSON database path for the local store. |
 | `DISABLE_DB_PERSIST` | Optional | `false` (`true` in tests) | Keeps local store strictly in memory without disk writes. |
 | `PYTHON_SERVICE_URL` | Optional | `http://127.0.0.1:8000` | Base URL for backend-to-Python calls. |
 | `PYTHON_SERVICE_TIMEOUT_MS` | Optional | `30000` | Axios timeout (ms) for calls to FastAPI. |
-| `CLIENT_URL` | Optional | `http://localhost:5173`, `127.0.0.1:5173` | Allowed CORS origin for Express. |
-| `DISABLE_RATE_LIMIT` | Optional | `false` | Set `true` to bypass auth rate limiting in tests. |
+| `CLIENT_URL` | Prod required | `http://localhost:5173`, `127.0.0.1:5173` (dev) | Comma-separated allowed CORS origins for Express (`*` rejected; production rejects unconfigured cross-origin requests). |
+| `TRUST_PROXY` | Optional | `1` (prod) / `false` (dev) | Reverse-proxy hop count (`true`/`1`/`0`/`false`) for accurate `req.ip` rate limiting and TLS proxy detection. |
+| `UPLOAD_DIR` | Optional | `backend/uploads` | Persistent directory for uploaded invoices/documents. |
+| `REPORT_DIR` | Optional | `backend/generated_reports` | Persistent directory for generated Supplier Carbon Passport PDFs. |
+| `MONGODB_CONNECT_TIMEOUT_MS` | Optional | `5000` | MongoDB connection and server-selection timeout in ms. |
+| `DISABLE_RATE_LIMIT` | Optional | `false` | Set `true` to bypass auth rate limiting in non-production tests (always ignored when `NODE_ENV=production`). |
 | `GEMINI_API_KEY` / `LLM_API_KEY` | Optional | `""` | Enables Gemini invoice structuring (`structurer.py`); falls back to deterministic parser. |
 | `OPENAI_API_KEY` | Optional | `""` | Enables OpenAI invoice structuring (`structurer.py`); falls back to deterministic parser. |
 
 ## Demo Company & Sample Data
 
-- **Credentials**: `owner@abcmanufacturing.com` / `Demo@1234` (seeded on **Try Demo Company** when `DEMO_MODE` is enabled). When `DEMO_MODE` is off, `POST /api/v1/auth/demo` returns `404`.
+- **Demo access** requires explicit development initialization. Follow [business-data initialization](docs/business-data-initialization.md) before using **Try Demo Company**. When disabled, `POST /api/v1/auth/demo` returns `404`.
 - **Sample invoices**: `seed/sample_invoices/` (`electricity_bill_nov2026.pdf`, `diesel_invoice_nov2026.pdf`, `steel_invoice_nov2026.pdf`).
 - **Verified baseline & upload progression (`2026-11`)**:
   - Baseline after demo seed (plastic `500 kg` = `1,550 kg`, packaging `250 kg` = `235 kg`): **1,785 kg CO₂e**.
@@ -226,7 +230,26 @@ Expected final output: `[OK] All verification checks passed.`
 | Recommendations | `/api/v1/recommendations` | Candidate generation, status lifecycle, portfolio optimizer, frontier, simulator |
 | Reports | `/api/v1/reports` | Passport preview, idempotent PDF generation/download, 30-day share link CRUD |
 | Public Passport | `/api/v1/passport` | Token-protected read-only single-period buyer passport (`/:token`) |
-| Health | `/health`, `/api/v1/health` | Express liveness and backend-to-Python connectivity check |
+| Health & Readiness | `/health`, `/ready`, `/api/v1/health` | Express liveness, backend/database readiness, and Python connectivity status |
+
+## Production Deployment
+
+1. **Required secrets & config**: Generate three distinct `>= 32`-character random secrets for `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, and `INTERNAL_SERVICE_SECRET` (placeholder values and duplicate secrets are rejected on startup when `NODE_ENV=production`), set `CLIENT_URL` to the exact HTTPS origin(s), and keep `DEMO_MODE=false`.
+2. **HTTPS / TLS termination**: Refresh cookies use `HttpOnly; SameSite=Lax; Secure` whenever `NODE_ENV=production`, so serve behind HTTPS TLS termination (reverse proxy forwarding `X-Forwarded-For` and `X-Forwarded-Proto` with `TRUST_PROXY=1`).
+3. **Persistent storage**: Use durable persistent storage for MongoDB (`MONGODB_URI`), `UPLOAD_DIR` (`backend/uploads`), and `REPORT_DIR` (`backend/generated_reports`) so invoice evidence and generated Passport PDFs survive service restarts.
+   Database initialization can normalize existing activity identity fields and create indexes. Before production startup, take a restorable backup, review legacy invoice duplicates and the target database, and plan index creation with the database operator. Resolve conflicts before starting the service. Monitor startup and verify the resulting indexes and records.
+4. **Bare-metal build & start**:
+   ```bash
+   # 1. Build frontend static bundle
+   npm run build --prefix frontend
+
+   # 2. Start Python FastAPI calculation service (from python-services/)
+   APP_ENV=production uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+
+   # 3. Start Node/Express backend API
+   NODE_ENV=production node backend/src/server.js
+   ```
+  Serve `frontend/dist` behind your HTTPS reverse proxy (forwarding `/api/`, `/health` and `/ready` to Express). `GET /ready` returns HTTP `503` during shutdown or when the database is unavailable. With the backend and database ready it returns HTTP `200` and `ready: true`. Its `status` is `degraded` when Python is down and `ready` when Python is healthy. Monitor `python` or `status` separately when Python-dependent features are required.
 
 ## Methodology & Limitations
 
@@ -242,7 +265,7 @@ Expected final output: `[OK] All verification checks passed.`
 | Windows `python` opens Microsoft Store | Windows App Execution Alias intercepts `python`. Use `py -3` or `.venv\Scripts\python.exe`. |
 | `403 invalid internal service secret` | `INTERNAL_SERVICE_SECRET` differs between `backend` and `python-services` or uses a mismatched placeholder. Set the exact same secret in both terminals (or run `.\start-dev.ps1`). |
 | `EADDRINUSE` / port already in use | Another process is listening on `5000`, `8000`, or `5173`. Stop the old services first: run `Get-NetTCPConnection -LocalPort 5000,8000,5173 -State Listen | Select-Object LocalPort, OwningProcess` in PowerShell, then `Stop-Process -Id <PID>`. |
-| `"Calculating projection..."` / `503` | Python FastAPI service on `:8000` is unreachable. Start Terminal 1 (`uvicorn app.main:app --host 127.0.0.1 --port 8000`) and check `/api/v1/health`, then click **Retry**. |
+| `"Calculating projection..."` / `503` | Python FastAPI service on `:8000` is unreachable. Start Terminal 1 (`uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log`) and check `/api/v1/health`, then click **Retry**. |
 | App opens on an empty month | Selected month has no calculated activity. Pick a populated period (such as `2026-11`, `2026-10`, or `2026-09`) from the top-bar selector. |
 
 ## Roadmap (Planned)

@@ -4,6 +4,7 @@ import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
 import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
+import { geographicProxyLabels } from '../utils/factorLabels';
 
 function formatPassportDate(report) {
   const raw = report?.generatedAt || report?.createdAt;
@@ -24,8 +25,14 @@ export default function Reports() {
   const { selectedPeriod, setSelectedPeriod } = useAuth();
   const [period, setPeriod] = useState(selectedPeriod);
   const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [requests] = useState(() => ({ preview: 0, period, mounted: true }));
+  requests.period = period;
   const [reports, setReports] = useState([]);
   const [sharesByReport, setSharesByReport] = useState({});
+  const [createdLinks, setCreatedLinks] = useState({});
+  const [shareNotice, setShareNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [regeneratedMsg, setRegeneratedMsg] = useState('');
 
@@ -49,23 +56,39 @@ export default function Reports() {
     setSharesByReport(Object.fromEntries(shareEntries));
   };
 
-  const loadPreview = async (targetPeriod) => {
+  const loadPreview = async (targetPeriod, isActive = () => true) => {
+    if (!isActive()) return;
+    const requestId = ++requests.preview;
+    const current = () => isActive() && requests.mounted && requests.period === targetPeriod && requests.preview === requestId;
+    setPreviewError(false);
+    setPreviewLoading(true);
+    setPreview(null);
     try {
       const { data } = await api.get(`/reports/preview?period=${targetPeriod}`);
-      setPreview(data);
+      if (current()) setPreview(data);
     } catch {
-      setPreview(null);
+      if (current()) {
+        setPreview(null);
+        setPreviewError(true);
+      }
+    } finally {
+      if (current()) setPreviewLoading(false);
     }
   };
 
   useEffect(() => {
-    loadReports();
+    requests.mounted = true;
+    loadReports().catch(() => setRegeneratedMsg('Passport list unavailable. Reload to retry.'));
+    return () => { requests.mounted = false; requests.preview++; };
   }, []);
 
   useEffect(() => {
+    let active = true;
+    setPreview(null);
     if (period) {
-      loadPreview(period);
+      loadPreview(period, () => active);
     }
+    return () => { active = false; };
   }, [period]);
 
   const handlePeriodChange = (val) => {
@@ -74,6 +97,7 @@ export default function Reports() {
   };
 
   const handleGenerate = async () => {
+    const targetPeriod = period;
     setBusy(true);
     setRegeneratedMsg('');
     try {
@@ -85,8 +109,12 @@ export default function Reports() {
         ]);
       }
       await loadReports();
-      await loadPreview(period);
-      setRegeneratedMsg('Passport regenerated');
+      if (requests.period === targetPeriod && requests.mounted) {
+        await loadPreview(targetPeriod);
+        setRegeneratedMsg('Passport regenerated');
+      }
+    } catch {
+      if (requests.mounted) setRegeneratedMsg('Passport generation failed. Please retry.');
     } finally {
       setBusy(false);
     }
@@ -105,12 +133,37 @@ export default function Reports() {
   };
 
   const handleShare = async (reportId) => {
-    await api.post(`/reports/${reportId}/share`);
-    await loadReports();
+    try {
+      const { data } = await api.post(`/reports/${reportId}/share`);
+      if (typeof data?.sharePath !== 'string' || !/^\/passport\/[a-f0-9]{48}$/i.test(data.sharePath)) {
+        setShareNotice({ reportId, message: 'The link was created, but its URL was unavailable. Create a new link to retry.' });
+        return;
+      }
+      const link = { sharePath: data.sharePath, expiresAt: data.expiresAt, token: data.token };
+      setCreatedLinks(prev => ({
+        ...prev, [reportId]: [link, ...(prev[reportId] || []).filter(item => item.sharePath !== link.sharePath)],
+      }));
+      setShareNotice({ reportId, message: 'Share link created successfully.' });
+      await loadReports().catch(() => {});
+    } catch {
+      setShareNotice({ reportId, message: 'Could not create the share link. Please retry.' });
+    }
+  };
+
+  const handleCopyLink = async (reportId, sharePath) => {
+    try {
+      await navigator.clipboard.writeText(new URL(sharePath, window.location.origin).href);
+      setShareNotice({ reportId, message: 'Link copied to clipboard.' });
+    } catch {
+      setShareNotice({ reportId, message: 'Copy unavailable. Select the displayed URL to copy it.' });
+    }
   };
 
   const handleRevoke = async (reportId, token) => {
     await api.delete(`/reports/${reportId}/share/${token}`);
+    setCreatedLinks(prev => ({
+      ...prev, [reportId]: (prev[reportId] || []).filter(item => item.token !== token),
+    }));
     await loadReports();
   };
 
@@ -124,7 +177,7 @@ export default function Reports() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col items-start sm:flex-row sm:flex-wrap sm:items-center gap-3">
           <label className="flex items-center gap-2 text-xs font-medium text-slate-700 bg-white px-3 py-2 rounded-lg border border-slate-300">
             <Calendar className="w-4 h-4 text-emerald-600" />
             <span>Period:</span>
@@ -150,8 +203,13 @@ export default function Reports() {
       </div>
 
       {/* Live Preview of Selected Period Figures */}
+      {previewLoading && <div role="status">Loading passport preview...</div>}
+      {!previewLoading && !previewError && !preview && <div>No preview available for this period.</div>}
+      {previewError && <div role="alert" className="text-sm text-amber-800">
+        Preview unavailable. <button type="button" onClick={() => loadPreview(period)}>Retry</button>
+      </div>}
       {preview && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
@@ -219,6 +277,13 @@ export default function Reports() {
             </div>
           )}
 
+          {(preview.ukSecondaryFactors?.length > 0 || preview.geographicProxyFactors?.length > 0) && (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+              <strong>Geographic Proxy Factors:</strong>{' '}
+              {geographicProxyLabels(preview.geographicProxyFactors, preview.ukSecondaryFactors, preview.reportingRegion).join(' · ')}
+            </div>
+          )}
+
           <EmissionFactorVerificationBox
             factorSnapshots={preview.factorSnapshots}
             hasUnverifiedFactors={preview.hasUnverifiedFactors}
@@ -234,9 +299,12 @@ export default function Reports() {
           </div>
         ) : (
           reports.map((r) => {
-            const shares = sharesByReport[r._id] || [];
+            const recentLinks = createdLinks[r._id] || [];
+            const shares = (sharesByReport[r._id] || []).filter(
+              s => !recentLinks.some(link => link.expiresAt === s.expiresAt && !s.revokedAt)
+            );
             return (
-              <div key={r._id} className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div key={r._id} className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-bold text-slate-900 text-base">{r.title}</h2>
@@ -262,23 +330,52 @@ export default function Reports() {
                   </div>
                 </div>
 
-                {shares.length > 0 && (
+                {shareNotice?.reportId === r._id && (
+                  <p role="status" className="text-xs font-medium text-emerald-700">{shareNotice.message}</p>
+                )}
+                {(shares.length > 0 || recentLinks.length > 0) && (
                   <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-3 space-y-1.5 text-xs">
                     <div className="font-semibold text-emerald-900">Buyer Share Links (Token-Protected)</div>
+                    {recentLinks.map(link => {
+                      const url = new URL(link.sharePath, window.location.origin).href;
+                      return (
+                        <div key={link.sharePath} className="space-y-1.5">
+                          <div className="font-mono text-emerald-800 break-all">{url}</div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-slate-500">Expires {new Date(link.expiresAt).toLocaleDateString()}</span>
+                            <button type="button" onClick={() => handleCopyLink(r._id, link.sharePath)}
+                              className="text-emerald-800 font-medium underline">Copy Link</button>
+                            <a href={url} target="_blank" rel="noreferrer"
+                              className="text-emerald-800 font-medium underline">Open Link</a>
+                            {link.token && (
+                              <button type="button" onClick={() => handleRevoke(r._id, link.token)}
+                                className="text-red-700 font-medium">Revoke</button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                     {shares.map((s) => {
                       const isRevoked = Boolean(s.revokedAt);
                       const isExpired = new Date(s.expiresAt) < new Date();
+                      const shareKey = s._id || s.token;
                       return (
-                        <div key={s.token} className="flex flex-wrap items-center justify-between gap-2">
+                        <div key={shareKey} className="flex flex-wrap items-center justify-between gap-2">
                           <div className="min-w-0">
-                            <a
-                              href={`/passport/${s.token}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={`underline font-mono ${isRevoked || isExpired ? 'line-through text-slate-400' : 'text-emerald-800'}`}
-                            >
-                              /passport/{s.token}
-                            </a>{' '}
+                            {s.token ? (
+                              <a
+                                href={`/passport/${s.token}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`underline font-mono ${isRevoked || isExpired ? 'line-through text-slate-400' : 'text-emerald-800'}`}
+                              >
+                                /passport/{s.token}
+                              </a>
+                            ) : (
+                              <span className={`font-mono ${isRevoked || isExpired ? 'line-through text-slate-400' : 'text-emerald-800'}`}>
+                                Share link ({String(shareKey).slice(-6)})
+                              </span>
+                            )}{' '}
                             <span className="text-slate-500">
                               (expires {new Date(s.expiresAt).toLocaleDateString()}
                               {isRevoked ? ' · Revoked' : isExpired ? ' · Expired' : ''})
@@ -286,7 +383,7 @@ export default function Reports() {
                           </div>
                           {!isRevoked && !isExpired && (
                             <button
-                              onClick={() => handleRevoke(r._id, s.token)}
+                              onClick={() => handleRevoke(r._id, shareKey)}
                               className="inline-flex items-center gap-1 text-red-700 hover:text-red-900 font-medium"
                             >
                               <Trash2 className="w-3.5 h-3.5" /> Revoke

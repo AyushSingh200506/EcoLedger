@@ -42,8 +42,12 @@ from app.recommendations.scoring import score_recommendations
 router = APIRouter(prefix="/internal", tags=["internal"])
 
 
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+_PLACEHOLDER_PREFIXES = ("replace-with-", "changeme", "your-secret", "example-")
+
+
 def _verify_internal_secret(x_internal_secret: Optional[str]) -> None:
-    expected = os.getenv("INTERNAL_SERVICE_SECRET", "")
+    expected = os.getenv("INTERNAL_SERVICE_SECRET", "").strip()
     app_env = os.getenv("APP_ENV", "").strip().lower()
     if not expected:
         if app_env == "development":
@@ -52,10 +56,26 @@ def _verify_internal_secret(x_internal_secret: Optional[str]) -> None:
             status_code=503,
             detail="Service unavailable: INTERNAL_SERVICE_SECRET is not configured",
         )
+    if app_env == "production" and (
+        len(expected) < 32 or any(expected.lower().startswith(p) for p in _PLACEHOLDER_PREFIXES)
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail="Service unavailable: INTERNAL_SERVICE_SECRET is too weak or uses a placeholder",
+        )
     if not x_internal_secret or not hmac.compare_digest(x_internal_secret, expected):
         raise HTTPException(
             status_code=403, detail="Forbidden: invalid internal service secret"
         )
+
+
+async def _read_bounded_upload(file: UploadFile) -> bytes:
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 10 MB limit")
+    return content
 
 
 class StructureRequest(BaseModel):
@@ -117,7 +137,7 @@ async def ocr_extract(
     x_internal_secret: Optional[str] = Header(default=None),
 ):
     _verify_internal_secret(x_internal_secret)
-    content = await file.read()
+    content = await _read_bounded_upload(file)
     text, engine, warning = extract_text_from_bytes(
         content, file.filename or "document.pdf", file.content_type
     )
@@ -145,7 +165,7 @@ async def ocr_and_structure(
     x_internal_secret: Optional[str] = Header(default=None),
 ):
     _verify_internal_secret(x_internal_secret)
-    content = await file.read()
+    content = await _read_bounded_upload(file)
     text, engine, warning = extract_text_from_bytes(
         content, file.filename or "document.pdf", file.content_type
     )

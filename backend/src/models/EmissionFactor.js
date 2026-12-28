@@ -9,13 +9,20 @@ const emissionFactorSchema = new mongoose.Schema(
     subType: { type: String, required: true, lowercase: true },
     name: { type: String, required: true },
     region: { type: String, default: 'India' },
-    value: { type: Number, required: true, min: 0 },
+    value: {
+      type: Number,
+      required: true,
+      validate: {
+        validator: (v) => Number.isFinite(Number(v)) && Number(v) > 0,
+        message: 'Emission factor value must be greater than 0',
+      },
+    },
     unit: { type: String, required: true },
     expectedActivityUnit: { type: String, required: true },
     scope: { type: Number, enum: [1, 2, 3], required: true },
     dataQuality: { type: String, enum: ['activity_based', 'estimated', 'supplier_specific'], default: 'activity_based' },
-    sourceStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: 'verified' },
-    verificationStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: 'verified' },
+    sourceStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: null },
+    verificationStatus: { type: String, enum: ['verified', 'TODO_VERIFY'], default: null },
     source: {
       name: { type: String, required: true },
       url: { type: String, default: null },
@@ -30,11 +37,68 @@ const emissionFactorSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-emissionFactorSchema.index({ code: 1, version: 1 }, { unique: true });
-emissionFactorSchema.index({ status: 1, activityType: 1, subType: 1 });
+const ALLOWED_SCOPE_BY_ACTIVITY = {
+  electricity: 2,
+  fuel: 1,
+  purchased_material: 3,
+};
 
-module.exports = createModel('EmissionFactor', emissionFactorSchema, (doc) => {
-  const status = doc.verificationStatus || doc.sourceStatus || 'verified';
+function createFactorValidationError(message, field = null) {
+  const err = new Error(message);
+  err.name = 'ValidationError';
+  err.status = 400;
+  if (field) err.errors = { [field]: { message } };
+  return err;
+}
+
+function normalizeAndValidateEmissionFactor(doc) {
+  if (!Number.isFinite(Number(doc.value)) || Number(doc.value) <= 0) {
+    throw createFactorValidationError('Emission factor value must be greater than 0', 'value');
+  }
+  if (doc.activityType && doc.scope !== undefined && doc.scope !== null) {
+    const expectedScope = ALLOWED_SCOPE_BY_ACTIVITY[doc.activityType];
+    if (expectedScope !== undefined && Number(doc.scope) !== expectedScope) {
+      throw createFactorValidationError(
+        `Invalid scope ${doc.scope} for activityType '${doc.activityType}'. Expected scope ${expectedScope}.`,
+        'scope'
+      );
+    }
+  }
+  if (
+    doc.verificationStatus &&
+    doc.sourceStatus &&
+    doc.verificationStatus !== doc.sourceStatus
+  ) {
+    throw createFactorValidationError(
+      'Conflicting verificationStatus and sourceStatus aliases',
+      'verificationStatus'
+    );
+  }
+  const status = doc.verificationStatus || doc.sourceStatus || 'TODO_VERIFY';
   doc.verificationStatus = status;
   if (!doc.sourceStatus) doc.sourceStatus = status;
+}
+
+emissionFactorSchema.index({ code: 1, version: 1 }, { unique: true });
+emissionFactorSchema.index(
+  { code: 1 },
+  {
+    unique: true,
+    name: 'uniq_active_emission_factor_code',
+    partialFilterExpression: { status: 'active' },
+  }
+);
+emissionFactorSchema.index({ status: 1, activityType: 1, subType: 1 });
+
+emissionFactorSchema.pre('validate', function (next) {
+  try {
+    normalizeAndValidateEmissionFactor(this);
+    next();
+  } catch (err) {
+    next(err);
+  }
 });
+
+module.exports = createModel('EmissionFactor', emissionFactorSchema, normalizeAndValidateEmissionFactor);
+// The deployment runner validates and casts even when the application uses the local model.
+module.exports.factorSchema = emissionFactorSchema;

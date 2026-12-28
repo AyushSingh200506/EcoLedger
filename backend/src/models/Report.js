@@ -9,6 +9,7 @@ const reportSchema = new mongoose.Schema(
     title: { type: String, required: true },
     status: { type: String, enum: ['active', 'superseded'], default: 'active', index: true },
     supersededAt: { type: Date, default: null },
+    supersededByReportId: { type: mongoose.Schema.Types.ObjectId, ref: 'Report', default: null },
     totalEmissions: { type: Number, required: true },
     scope1Emissions: { type: Number, default: 0 },
     scope2Emissions: { type: Number, default: 0 },
@@ -29,6 +30,10 @@ const reportSchema = new mongoose.Schema(
 );
 
 reportSchema.index({ organizationId: 1, reportingPeriod: 1, status: 1 });
+reportSchema.index(
+  { organizationId: 1, reportingPeriod: 1 },
+  { unique: true, partialFilterExpression: { status: 'active' } }
+);
 reportSchema.index({ organizationId: 1, generatedAt: -1 });
 
 module.exports = createModel('Report', reportSchema, (doc) => {

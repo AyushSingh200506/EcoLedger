@@ -9,6 +9,7 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ['owner', 'manager', 'viewer'], default: 'owner' },
     organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
     isVerified: { type: Boolean, default: true },
+    tokenVersion: { type: Number, default: 0 },
     refreshTokenHash: { type: String, default: null },
   },
   { timestamps: true }
@@ -16,5 +17,6 @@ const userSchema = new mongoose.Schema(
 
 module.exports = createModel('User', userSchema, (doc) => {
   if (!doc.role) doc.role = 'owner';
+  if (doc.tokenVersion === undefined || doc.tokenVersion === null) doc.tokenVersion = 0;
   if (doc.email) doc.email = doc.email.toLowerCase().trim();
 });

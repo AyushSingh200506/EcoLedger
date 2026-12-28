@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { randomBytes } = require('crypto');
 const bcrypt = require('bcryptjs');
 
 const Activity = require('../models/Activity');
@@ -9,7 +10,51 @@ const User = require('../models/User');
 const { isDemoModeEnabled } = require('../config/secrets');
 const { recalculatePeriod, recalculatePendingCalculations } = require('./calculationService');
 
+function factorRecoveryError(code, cause) {
+  const err = new Error(`Emission factor replacement needs recovery for ${code}`, { cause });
+  err.code = 'FACTOR_REPLACEMENT_RECOVERY_REQUIRED';
+  return err;
+}
+
+async function replaceActiveFactor(active, candidatePayload) {
+  // Reserve the identity before writing so an acknowledged-lost insert can be found.
+  const candidate = { ...candidatePayload, _id: randomBytes(12).toString('hex') };
+  let superseded;
+  try {
+    superseded = await EmissionFactor.findOneAndUpdate(
+      { _id: active._id, code: active.code, status: 'active' },
+      { $set: { status: 'superseded' } }
+    );
+  } catch (err) {
+    throw factorRecoveryError(active.code, err);
+  }
+  if (!superseded) throw factorRecoveryError(active.code, new Error('Active version changed'));
+
+  try {
+    await EmissionFactor.create(candidate);
+  } catch (createError) {
+    let successor;
+    try {
+      successor = await EmissionFactor.findOne({
+        _id: candidate._id, code: candidate.code, version: candidate.version,
+      }).lean();
+      if (successor) return;
+      const otherActive = await EmissionFactor.findOne({ code: active.code, status: 'active' }).lean();
+      if (otherActive) throw new Error('Another active version exists');
+      const restored = await EmissionFactor.findOneAndUpdate(
+        { _id: active._id, code: active.code, status: 'superseded' },
+        { $set: { status: 'active' } }
+      );
+      if (!restored) throw new Error('Previous version could not be restored');
+    } catch (recoveryError) {
+      throw factorRecoveryError(active.code, new AggregateError([createError, recoveryError], 'Factor recovery failed'));
+    }
+    throw createError;
+  }
+}
+
 async function seedEmissionFactors(customFactors = null) {
+  if (process.env.NODE_ENV !== 'test') throw new Error('Use the explicit versioned factor deployment command.');
   let factors = customFactors;
   if (!factors) {
     const seedPath = path.join(__dirname, '..', '..', '..', 'seed', 'emission-factors.json');
@@ -44,6 +89,7 @@ async function seedEmissionFactors(customFactors = null) {
       continue;
     }
 
+    const normDate = (d) => (d ? new Date(d).toISOString() : null);
     const changes = [];
     if (Number(active.value) !== Number(seedItem.value)) {
       changes.push(`value ${active.value} -> ${seedItem.value}`);
@@ -68,16 +114,42 @@ async function seedEmissionFactors(customFactors = null) {
     if ((active.region || '') !== (seedItem.region || '')) {
       changes.push(`region ${active.region || 'none'} -> ${seedItem.region || 'none'}`);
     }
+    if ((active.verificationStatus || active.sourceStatus || 'TODO_VERIFY') !== (seedItem.verificationStatus || seedItem.sourceStatus || 'TODO_VERIFY')) {
+      changes.push(`verificationStatus ${active.verificationStatus} -> ${seedItem.verificationStatus || seedItem.sourceStatus}`);
+    }
+    if ((active.sourceStatus || active.verificationStatus || 'TODO_VERIFY') !== (seedItem.sourceStatus || seedItem.verificationStatus || 'TODO_VERIFY')) {
+      changes.push(`sourceStatus ${active.sourceStatus} -> ${seedItem.sourceStatus || seedItem.verificationStatus}`);
+    }
+    if ((active.dataQuality || 'activity_based') !== (seedItem.dataQuality || 'activity_based')) {
+      changes.push(`dataQuality ${active.dataQuality} -> ${seedItem.dataQuality}`);
+    }
+    if (normDate(active.validFrom) !== normDate(seedItem.validFrom)) {
+      changes.push(`validFrom ${normDate(active.validFrom)} -> ${normDate(seedItem.validFrom)}`);
+    }
+    if (normDate(active.validTo) !== normDate(seedItem.validTo)) {
+      changes.push(`validTo ${normDate(active.validTo)} -> ${normDate(seedItem.validTo)}`);
+    }
+    if (Number(active.scope) !== Number(seedItem.scope)) {
+      changes.push(`scope ${active.scope} -> ${seedItem.scope}`);
+    }
+    if (String(active.subType || '').toLowerCase() !== String(seedItem.subType || '').toLowerCase()) {
+      changes.push(`subType ${active.subType} -> ${seedItem.subType}`);
+    }
 
     if (changes.length > 0) {
       const nextVersion = Number(active.version || 1) + 1;
-      await EmissionFactor.findByIdAndUpdate(active._id, { status: 'superseded' });
       const { _id, ...rest } = seedItem;
-      await EmissionFactor.create({
+      const candidatePayload = {
         ...rest,
         version: nextVersion,
         status: 'active',
-      });
+      };
+      if (typeof EmissionFactor.validatorFn === 'function') {
+        EmissionFactor.validatorFn({ ...candidatePayload });
+      } else {
+        await new EmissionFactor(candidatePayload).validate();
+      }
+      await replaceActiveFactor(active, candidatePayload);
       updatedCount += 1;
       console.log(
         `[Seed] Superseded ${seedItem.code} v${active.version} -> created v${nextVersion} (${changes.join('; ')})`
@@ -90,14 +162,19 @@ async function seedEmissionFactors(customFactors = null) {
   }
 }
 
-const DEMO_EMAIL = 'owner@abcmanufacturing.com';
+const { DEMO_EMAIL, recordTestDemo } = require('./demoIdentity');
 const DEMO_PERIODS = ['2026-09', '2026-10', '2026-11'];
 
-async function seedDemoCompany() {
+async function seedDemoCompany({ session = null, skipCalculations = false } = {}) {
+  if (!['development', 'test'].includes(process.env.NODE_ENV)) throw new Error('Demo initialization is development-only.');
+  if (process.env.NODE_ENV === 'development' && (!session || !skipCalculations)) {
+    throw new Error('Use the explicit transactional demo command.');
+  }
+  const inSession = query => session ? query.session(session) : query;
   const demoEmail = DEMO_EMAIL;
-  const existing = await User.findOne({ email: demoEmail });
+  const existing = await inSession(User.findOne({ email: demoEmail }));
   if (existing) {
-    for (const period of DEMO_PERIODS) {
+    for (const period of skipCalculations ? [] : DEMO_PERIODS) {
       await recalculatePeriod(existing.organizationId, period, {
         recalculate: false,
         fallbackToLocal: true,
@@ -106,7 +183,7 @@ async function seedDemoCompany() {
     return existing;
   }
 
-  const org = await Organization.create({
+  const orgData = {
     name: 'ABC Manufacturing Pvt. Ltd.',
     industry: 'manufacturing',
     address: {
@@ -127,17 +204,19 @@ async function seedDemoCompany() {
       { period: '2026-11', unitsProduced: 5000 },
     ],
     electricityProvider: 'HPSEB State Grid',
-  });
+  };
+  const org = session ? (await Organization.create([orgData], { session }))[0] : await Organization.create(orgData);
 
   const passwordHash = await bcrypt.hash('Demo@1234', 10);
-  const owner = await User.create({
+  const ownerData = {
     name: 'Ayush Singh',
     email: demoEmail,
     passwordHash,
     role: 'owner',
     organizationId: org._id,
     isVerified: true,
-  });
+  };
+  const owner = session ? (await User.create([ownerData], { session }))[0] : await User.create(ownerData);
 
   const seedActivities = [
     // September 2026
@@ -164,21 +243,22 @@ async function seedDemoCompany() {
       sourceType: 'manual',
       verificationStatus: 'verified',
       createdBy: owner._id,
-    }))
+    })), session ? { session } : {}
   );
 
-  for (const period of DEMO_PERIODS) {
+  for (const period of skipCalculations ? [] : DEMO_PERIODS) {
     await recalculatePeriod(org._id, period, {
       recalculate: false,
       fallbackToLocal: true,
     });
   }
 
-  console.log('[Seed] Created demo MSME: ABC Manufacturing Pvt. Ltd. (owner@abcmanufacturing.com / Demo@1234)');
+  if (process.env.NODE_ENV === 'test' && !session) await recordTestDemo(owner);
   return owner;
 }
 
 async function seedDatabase() {
+  if (process.env.NODE_ENV !== 'test') throw new Error('Use explicit business-data initialization commands.');
   await seedEmissionFactors();
   if (isDemoModeEnabled()) {
     await seedDemoCompany();

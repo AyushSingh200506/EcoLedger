@@ -55,6 +55,17 @@ async function startStack(t) {
   process.env.PYTHON_SERVICE_URL = 'http://127.0.0.1:' + port;
 
   const app = require('../../src/app');
+  const { MongoClient } = require('mongoose').mongo;
+  const { acquireOwnership } = require('../../src/services/migrationOwnership');
+  const { runInvoiceMigration, mongoStore } = require('../../src/services/invoiceMigration');
+  const client = new MongoClient(process.env.MONGODB_URI);
+  try {
+    await client.connect();
+    const database = client.db();
+    const lock = await acquireOwnership(client, database);
+    try { await runInvoiceMigration(mongoStore(database, lock)); }
+    finally { await lock.release(); }
+  } finally { await client.close(); }
   db = require('../../src/config/db');
   await db.connectDB();
   const python = require('../../src/services/pythonClient');

@@ -8,13 +8,61 @@ const AuditLog = require('../models/AuditLog');
 const User = require('../models/User');
 const Organization = require('../models/Organization');
 const { authenticate, getJwtSecret, getRefreshSecret } = require('../middleware/auth');
-const { isDemoModeEnabled } = require('../config/secrets');
-const { seedDemoCompany, DEMO_EMAIL } = require('../services/seedService');
+const { isDemoModeEnabled, isProduction } = require('../config/secrets');
+const { DEMO_EMAIL, authorizedDemoUser } = require('../services/demoIdentity');
 const { getLatestCalculatedPeriod } = require('../services/calculationService');
-const { validatePassword } = require('../utils/validation');
+const {
+  validatePassword,
+  requireObjectBody,
+  parseOptionalString,
+  parseNonNegativeNumber,
+} = require('../utils/validation');
 
 const router = express.Router();
 const registeringEmails = new Set();
+const REFRESH_COOKIE_NAME = 'ecoledger_refresh_token';
+const REFRESH_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function parseCookies(req) {
+  const header = req?.headers?.cookie;
+  if (typeof header !== 'string' || !header.trim()) return {};
+  const cookies = {};
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const rawVal = part.slice(eqIdx + 1).trim();
+    try {
+      cookies[key] = decodeURIComponent(rawVal);
+    } catch {
+      cookies[key] = rawVal;
+    }
+  }
+  return cookies;
+}
+
+function getRefreshCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProduction(),
+    path: '/api/v1/auth',
+    maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+  };
+}
+
+function setRefreshCookie(res, refreshToken) {
+  if (typeof res?.cookie === 'function' && refreshToken) {
+    res.cookie(REFRESH_COOKIE_NAME, refreshToken, getRefreshCookieOptions());
+  }
+}
+
+function clearRefreshCookie(res) {
+  if (typeof res?.clearCookie === 'function') {
+    const { maxAge, ...clearOpts } = getRefreshCookieOptions();
+    res.clearCookie(REFRESH_COOKIE_NAME, clearOpts);
+  }
+}
 
 function createAuthLimiter(actionName) {
   return rateLimit({
@@ -22,7 +70,7 @@ function createAuthLimiter(actionName) {
     limit: 10,
     standardHeaders: true,
     legacyHeaders: false,
-    skip: () => process.env.DISABLE_RATE_LIMIT === 'true',
+    skip: () => !isProduction() && process.env.DISABLE_RATE_LIMIT === 'true',
     keyGenerator: (req) => {
       const ip = ipKeyGenerator(req.ip || 'unknown');
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
@@ -53,7 +101,12 @@ function verifyRefreshTokenHash(token, storedHash) {
 
 function issueTokens(user) {
   const accessToken = jwt.sign(
-    { userId: user._id, organizationId: user.organizationId, role: user.role },
+    {
+      userId: user._id,
+      organizationId: user.organizationId,
+      role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
+    },
     getJwtSecret(),
     { expiresIn: process.env.JWT_EXPIRES_IN || '1d' }
   );
@@ -75,10 +128,29 @@ router.post('/register', registerLimiter, async (req, res, next) => {
   let registrationRequestId = null;
 
   try {
-    const { name, email, password, companyName, city, state, productName, productUnit, monthlyCapacity } = req.body;
+    const body = requireObjectBody(req);
+    const { name, email, password, companyName, city, state, productName, productUnit, monthlyCapacity } = body;
+    if (normalizedEmail === DEMO_EMAIL) {
+      return res.status(400).json({ error: 'Email is reserved' });
+    }
     if (!name || !email || !password || !companyName) {
       return res.status(400).json({ error: 'name, email, password, and companyName are required' });
     }
+    if (
+      typeof name !== 'string' ||
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      typeof companyName !== 'string'
+    ) {
+      return res.status(400).json({ error: 'name, email, password, and companyName must be strings' });
+    }
+    if (!name.trim() || !email.trim() || !companyName.trim()) {
+      return res.status(400).json({ error: 'name, email, password, and companyName are required' });
+    }
+    const cleanCity = parseOptionalString(city, 'city', { trim: true, allowNull: true }) || '';
+    const cleanState = parseOptionalString(state, 'state', { trim: true, allowNull: true }) || '';
+    const cleanProductName = parseOptionalString(productName, 'productName', { trim: true, allowNull: true });
+    const cleanProductUnit = parseOptionalString(productUnit, 'productUnit', { trim: true, allowNull: true });
 
     const passwordCheck = validatePassword(password, email);
     if (!passwordCheck.valid) {
@@ -110,16 +182,25 @@ router.post('/register', registerLimiter, async (req, res, next) => {
     const tokens = issueTokens({ _id: candidateUserId, organizationId: candidateOrgId, role: 'owner' });
     const refreshTokenHash = hashRefreshToken(tokens.refreshToken);
 
+    let parsedCapacity = 1000;
+    if (monthlyCapacity !== undefined && monthlyCapacity !== null && monthlyCapacity !== '') {
+      parsedCapacity = parseNonNegativeNumber(monthlyCapacity, 'monthlyCapacity', {
+        required: true,
+        allowEmpty: false,
+        message: 'monthlyCapacity must be a non-negative number',
+      });
+    }
+
     orgId = candidateOrgId;
     const org = await Organization.create({
       _id: orgId,
       name: companyName,
       industry: 'manufacturing',
-      address: { city: city || '', state: state || '', country: 'India' },
+      address: { city: cleanCity, state: cleanState, country: 'India' },
       production: {
-        productName: productName || 'Manufactured Components',
-        unit: productUnit || 'pieces',
-        monthlyCapacity: Number(monthlyCapacity) || 1000,
+        productName: cleanProductName || 'Manufactured Components',
+        unit: cleanProductUnit || 'pieces',
+        monthlyCapacity: parsedCapacity,
       },
     });
 
@@ -145,6 +226,7 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       details: { registrationRequestId },
     });
 
+    setRefreshCookie(res, tokens.refreshToken);
     res.status(201).json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: org._id },
       organization: org,
@@ -219,18 +301,22 @@ router.post('/register', registerLimiter, async (req, res, next) => {
 
 router.post('/login', loginLimiter, async (req, res, next) => {
   try {
-    const { email, password } = req.body;
+    const body = requireObjectBody(req);
+    const { email, password } = body;
     if (!email || !password) {
       return res.status(400).json({ error: 'Email and password are required' });
     }
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password must be strings' });
+    }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    if (normalizedEmail === DEMO_EMAIL && !isDemoModeEnabled()) {
+    if (normalizedEmail === DEMO_EMAIL && (isProduction() || !isDemoModeEnabled())) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
     const user = await User.findOne({ email: normalizedEmail });
-    if (!user) {
+    if (!user || (normalizedEmail === DEMO_EMAIL && !await authorizedDemoUser(user))) {
       return res.status(401).json({ error: 'Invalid credentials' });
     }
 
@@ -247,6 +333,7 @@ router.post('/login', loginLimiter, async (req, res, next) => {
       Organization.findById(user.organizationId).lean(),
       getLatestCalculatedPeriod(user.organizationId),
     ]);
+    setRefreshCookie(res, tokens.refreshToken);
     res.json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: user.organizationId },
       organization: org,
@@ -260,10 +347,12 @@ router.post('/login', loginLimiter, async (req, res, next) => {
 
 router.post('/demo', async (req, res, next) => {
   try {
-    if (!isDemoModeEnabled()) {
+    requireObjectBody(req, { allowEmpty: true });
+    if (isProduction() || !isDemoModeEnabled()) {
       return res.status(404).json({ error: 'Not found' });
     }
-    const user = await seedDemoCompany();
+    const user = await User.findOne({ email: DEMO_EMAIL, isVerified: true });
+    if (!user || !await authorizedDemoUser(user)) return res.status(404).json({ error: 'Demo account is not initialized' });
     const tokens = issueTokens(user);
     user.refreshTokenHash = hashRefreshToken(tokens.refreshToken);
     await user.save();
@@ -272,6 +361,7 @@ router.post('/demo', async (req, res, next) => {
       Organization.findById(user.organizationId).lean(),
       getLatestCalculatedPeriod(user.organizationId),
     ]);
+    setRefreshCookie(res, tokens.refreshToken);
     res.json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role, organizationId: user.organizationId },
       organization: org,
@@ -285,24 +375,44 @@ router.post('/demo', async (req, res, next) => {
 
 router.post('/refresh', refreshLimiter, async (req, res, next) => {
   try {
-    const { refreshToken } = req.body;
-    if (!refreshToken) return res.status(400).json({ error: 'refreshToken is required' });
+    const body = requireObjectBody(req, { allowEmpty: true });
+    if (body.refreshToken !== undefined && body.refreshToken !== null && typeof body.refreshToken !== 'string') {
+      return res.status(400).json({ error: 'refreshToken must be a string' });
+    }
+    const cookies = parseCookies(req);
+    const bodyToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
+    const cookieToken = typeof cookies[REFRESH_COOKIE_NAME] === 'string' ? cookies[REFRESH_COOKIE_NAME].trim() : '';
+    const refreshToken = bodyToken || cookieToken;
+    if (!refreshToken) {
+      clearRefreshCookie(res);
+      return res.status(400).json({ error: 'refreshToken is required' });
+    }
 
     const decoded = jwt.verify(refreshToken, getRefreshSecret());
+    if (decoded?.type !== 'refresh' || !decoded?.userId) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Invalid refresh token' });
+    }
     const user = await User.findById(decoded.userId);
     if (!user || !user.refreshTokenHash) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Invalid refresh token' });
     }
     const org = await Organization.findById(user.organizationId).select('_id').lean();
     if (!org) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Organization no longer exists' });
     }
-    if (user.email === DEMO_EMAIL && !isDemoModeEnabled()) {
+    if (user.email === DEMO_EMAIL && !await authorizedDemoUser(user)) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Demo mode is disabled' });
     }
 
     const match = verifyRefreshTokenHash(refreshToken, user.refreshTokenHash);
-    if (!match) return res.status(401).json({ error: 'Refresh token mismatch' });
+    if (!match) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Refresh token mismatch' });
+    }
 
     const previousHash = user.refreshTokenHash;
     const tokens = issueTokens(user);
@@ -315,17 +425,30 @@ router.post('/refresh', refreshLimiter, async (req, res, next) => {
       { $set: { refreshTokenHash: hashRefreshToken(tokens.refreshToken) } },
       { upsert: false, returnDocument: 'after' }
     );
-    if (!rotated) return res.status(401).json({ error: 'Refresh token mismatch' });
+    if (!rotated) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Refresh token mismatch' });
+    }
 
+    setRefreshCookie(res, tokens.refreshToken);
     res.json(tokens);
   } catch (err) {
+    if (err?.status === 400 && err?.isPublicValidation) {
+      return next(err);
+    }
+    clearRefreshCookie(res);
     return res.status(401).json({ error: 'Invalid or expired refresh token' });
   }
 });
 
 router.post('/logout', authenticate, async (req, res, next) => {
   try {
-    await User.findByIdAndUpdate(req.user._id, { refreshTokenHash: null });
+    requireObjectBody(req, { allowEmpty: true });
+    const nextVersion = Number(req.user.tokenVersion ?? 0) + 1;
+    await User.findByIdAndUpdate(req.user._id, {
+      $set: { refreshTokenHash: null, tokenVersion: nextVersion },
+    });
+    clearRefreshCookie(res);
     res.json({ message: 'Logged out successfully' });
   } catch (err) {
     next(err);

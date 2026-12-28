@@ -13,7 +13,7 @@ const recommendationSchema = new mongoose.Schema(
     estimatedInvestment: { type: Number, required: true, min: 0 },
     annualCostSavings: { type: Number, required: true, min: 0 },
     annualEmissionReduction: { type: Number, required: true, min: 0 },
-    paybackMonths: { type: Number, required: true, min: 0 },
+    paybackMonths: { type: Number, default: null, min: 0 },
     roiPct: { type: Number, default: 0 },
     financialScore: { type: Number, default: 0 },
     carbonScore: { type: Number, default: 0 },
@@ -50,6 +50,7 @@ const recommendationSchema = new mongoose.Schema(
 );
 
 recommendationSchema.index({ organizationId: 1, reportingPeriod: 1, priorityScore: -1 });
+recommendationSchema.index({ organizationId: 1, reportingPeriod: 1, code: 1 }, { unique: true });
 recommendationSchema.index({ organizationId: 1, code: 1 });
 
 module.exports = createModel('Recommendation', recommendationSchema, (doc) => {

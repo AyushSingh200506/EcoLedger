@@ -4,6 +4,9 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 
+const { isProduction } = require('./config/secrets');
+const { isDatabaseReady } = require('./config/db');
+
 const authRoutes = require('./routes/auth');
 const orgRoutes = require('./routes/organizations');
 const documentRoutes = require('./routes/documents');
@@ -12,15 +15,47 @@ const calculationRoutes = require('./routes/calculations');
 const recommendationRoutes = require('./routes/recommendations');
 const reportRoutes = require('./routes/reports');
 const passportRoutes = require('./routes/passport');
-const { checkPythonHealth, PythonServiceUnavailableError, UNAVAILABLE_MESSAGE } = require('./services/pythonClient');
-const { recalculatePendingCalculations } = require('./services/calculationService');
+const { checkPythonHealth, checkPythonReadiness, PythonServiceUnavailableError, UNAVAILABLE_MESSAGE } = require('./services/pythonClient');
 
 const app = express();
+app.disable('x-powered-by');
+app.locals.isShuttingDown = false;
 
-app.use(helmet({ crossOriginResourcePolicy: false }));
+const trustProxyEnv = process.env.TRUST_PROXY;
+if (trustProxyEnv === 'true') {
+  app.set('trust proxy', 1);
+} else if (trustProxyEnv !== undefined && trustProxyEnv !== '' && trustProxyEnv !== 'false') {
+  const hops = Number(trustProxyEnv);
+  app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 1);
+} else if (isProduction()) {
+  app.set('trust proxy', 1);
+}
+
+function resolveCorsOrigin() {
+  const raw = process.env.CLIENT_URL;
+  if (typeof raw === 'string' && raw.trim()) {
+    const allowed = raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '*');
+    if (allowed.length === 0) return false;
+    return allowed.length === 1 ? allowed[0] : allowed;
+  }
+  if (isProduction()) {
+    return false;
+  }
+  return ['http://localhost:5173', 'http://127.0.0.1:5173'];
+}
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'same-site' },
+    referrerPolicy: { policy: 'no-referrer' },
+  })
+);
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || ['http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: resolveCorsOrigin(),
     credentials: true,
   })
 );
@@ -44,15 +79,39 @@ morgan.token('ecoledger-route', logRoute);
 app.use(morgan(':method :ecoledger-route :status :response-time ms - :res[content-length]'));
 
 app.get('/health', (req, res) => {
+  if (app.locals.isShuttingDown) {
+    return res.status(503).json({ status: 'shutting_down', service: 'ecoledger-backend' });
+  }
   res.json({ status: 'ok', service: 'ecoledger-backend' });
 });
 
-app.get('/api/v1/health', async (req, res) => {
-  const python = await checkPythonHealth();
-  if (python === 'ok') {
-    await recalculatePendingCalculations({ fallbackToLocal: false }).catch(() => {});
+app.get('/ready', async (req, res) => {
+  if (app.locals.isShuttingDown) {
+    return res.status(503).json({ ready: false, status: 'not_ready', backend: 'shutting_down', db: 'down', python: 'down' });
   }
+  const python = await checkPythonReadiness();
+  if (app.locals.isShuttingDown) {
+    return res.status(503).json({ ready: false, status: 'not_ready', backend: 'shutting_down', db: 'down', python });
+  }
+  if (!isDatabaseReady()) {
+    return res.status(503).json({ ready: false, status: 'not_ready', backend: 'ok', db: 'down', python });
+  }
+  res.json({ ready: true, status: python === 'ok' ? 'ready' : 'degraded', backend: 'ok', db: 'ok', python });
+});
+
+app.get('/api/v1/health', async (req, res) => {
+  if (app.locals.isShuttingDown) {
+    return res.status(503).json({ backend: 'shutting_down', python: 'down' });
+  }
+  const python = await checkPythonHealth();
   res.json({ backend: 'ok', python });
+});
+
+// The server installs this check after verifying the complete manifest at startup.
+app.use('/api/v1', async (req, res, next) => {
+  if (!app.locals.factorDeploymentGuard) return next();
+  try { await app.locals.factorDeploymentGuard(); next(); }
+  catch { res.status(503).json({ error: 'Factor deployment is unavailable' }); }
 });
 
 app.use('/api/v1/auth', authRoutes);
@@ -67,6 +126,8 @@ app.use('/api/v1/passport', passportRoutes);
 // The existing validators throw plain errors. Only their fixed messages are public.
 const validationMessages = new Set([
   'Quantity cannot be negative',
+  'Cost amount cannot be negative',
+  'allowDuplicate must be a boolean',
   'Invalid activityType',
   'unit is required',
   'fuelType is required for fuel activities',
@@ -105,7 +166,9 @@ function publicError(err) {
   }
   if (status === 400 && err.type === 'entity.parse.failed') return [400, 'Invalid JSON body'];
   const validationMessage = status === 400 ? err.message : undefined;
-  if (validationMessages.has(validationMessage)) return [400, validationMessage];
+  if (status === 400 && (err.isPublicValidation || validationMessages.has(validationMessage))) {
+    return [400, validationMessage];
+  }
   if (err?.name === 'ValidationError') {
     // The model includes the supplied unit in this error. Never echo that value.
     if (typeof validationMessage === 'string' && validationMessage.startsWith("Incompatible unit '")) {

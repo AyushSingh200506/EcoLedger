@@ -163,13 +163,13 @@ def _is_factor_earlier(
     return False
 
 
-def select_emission_factor_with_validity(
+def select_emission_factor_with_metadata(
     activity: ActivityInput, factors: List[EmissionFactorInput], region: str = "India"
-) -> Tuple[Optional[EmissionFactorInput], bool]:
-    """Select the best matching emission factor respecting validFrom/validTo validity."""
+) -> Tuple[Optional[EmissionFactorInput], bool, List[str]]:
+    """Select the best matching emission factor respecting validFrom/validTo validity and deterministic tie-breaking."""
     target_sub = _resolve_subtype(activity)
     if activity.activityType in ("fuel", "purchased_material") and not target_sub:
-        return None, False
+        return None, False, []
 
     candidates = [
         f
@@ -178,41 +178,66 @@ def select_emission_factor_with_validity(
         and (not target_sub or (f.subType or "").strip().lower() == target_sub)
     ]
     if not candidates:
-        return None, False
+        return None, False, []
 
     p_start, p_end, act_year = _parse_period_bounds(activity.reportingPeriod)
+    target_region = (region or "India").strip().lower()
 
     def region_score(f: EmissionFactorInput) -> int:
-        if f.region.lower() == region.lower():
+        f_region = (f.region or "").strip().lower()
+        if f_region == target_region:
             return 2
-        if f.region.lower() == "global":
+        if f_region == "global":
             return 1
         return 0
 
+    def code_key(f: EmissionFactorInput) -> str:
+        return (f.code or f.name or "").strip().upper()
+
     covering = [f for f in candidates if _is_factor_valid_for_period(f, p_start, p_end, act_year)]
     if covering:
-        covering.sort(key=lambda f: (region_score(f), f.reportingYear, f.version), reverse=True)
-        return covering[0], False
+        covering.sort(key=lambda f: (region_score(f), f.reportingYear, f.version, code_key(f)), reverse=True)
+        top = covering[0]
+        top_priority = (region_score(top), top.reportingYear, top.version)
+        tied = [f for f in covering if (region_score(f), f.reportingYear, f.version) == top_priority]
+        ambiguous_codes = sorted({f.code or f.name for f in tied}) if len(tied) > 1 else []
+        return top, False, ambiguous_codes
 
     earlier = [f for f in candidates if _is_factor_earlier(f, p_start, act_year)]
     if earlier:
-        def earlier_key(f: EmissionFactorInput):
+        def earlier_priority(f: EmissionFactorInput):
             vt = _parse_iso_dt(f.validTo)
             vf = _parse_iso_dt(f.validFrom)
             ts = (vt or vf).timestamp() if (vt or vf) else 0.0
             return (region_score(f), ts, f.reportingYear, f.version)
 
-        earlier.sort(key=earlier_key, reverse=True)
-        return earlier[0], True
+        earlier.sort(key=lambda f: (*earlier_priority(f), code_key(f)), reverse=True)
+        top = earlier[0]
+        top_priority = earlier_priority(top)
+        tied = [f for f in earlier if earlier_priority(f) == top_priority]
+        ambiguous_codes = sorted({f.code or f.name for f in tied}) if len(tied) > 1 else []
+        return top, True, ambiguous_codes
 
     # Only future factors exist
-    def future_key(f: EmissionFactorInput):
+    def future_priority(f: EmissionFactorInput):
         vf = _parse_iso_dt(f.validFrom)
         ts = vf.timestamp() if vf else float("inf")
         return (region_score(f), -ts, -f.reportingYear, f.version)
 
-    candidates.sort(key=future_key, reverse=True)
-    return candidates[0], True
+    candidates.sort(key=lambda f: (*future_priority(f), code_key(f)), reverse=True)
+    top = candidates[0]
+    top_priority = future_priority(top)
+    tied = [f for f in candidates if future_priority(f) == top_priority]
+    ambiguous_codes = sorted({f.code or f.name for f in tied}) if len(tied) > 1 else []
+    return top, True, ambiguous_codes
+
+
+def select_emission_factor_with_validity(
+    activity: ActivityInput, factors: List[EmissionFactorInput], region: str = "India"
+) -> Tuple[Optional[EmissionFactorInput], bool]:
+    """Select the best matching emission factor respecting validFrom/validTo validity."""
+    factor, year_mismatch, _ = select_emission_factor_with_metadata(activity, factors, region=region)
+    return factor, year_mismatch
 
 
 def select_emission_factor(
@@ -267,7 +292,7 @@ def calculate_single_activity(
             reportingPeriod=activity.reportingPeriod,
         )
 
-    factor, year_mismatch = select_emission_factor_with_validity(activity, factors, region=region)
+    factor, year_mismatch, ambiguous_codes = select_emission_factor_with_metadata(activity, factors, region=region)
     if factor is None:
         return CalculationResultItem(
             activityId=activity.activityId,
@@ -290,13 +315,34 @@ def calculate_single_activity(
         )
 
     emissions_kg = round(converted * factor.value, 4)
-    ef_status = factor.verificationStatus or factor.sourceStatus or "verified"
-    is_unverified = ef_status == "TODO_VERIFY"
-    if year_mismatch or factor.scope == 3 or factor.dataQuality == "estimated" or is_unverified:
+    ef_status = factor.verificationStatus or factor.sourceStatus
+    is_unverified = (ef_status or "").upper() not in {"VERIFIED", "FACTOR_VERIFIED"}
+    region_mismatch = (
+        factor.activityType in ("electricity", "fuel")
+        and (factor.region or "").strip().lower() not in {(region or "India").strip().lower(), "global"}
+    )
+    if (
+        year_mismatch
+        or (region_mismatch and factor.activityType == "electricity")
+        or factor.scope == 3
+        or factor.dataQuality == "estimated"
+        or (ef_status and is_unverified)
+    ):
         data_quality = "estimated"
     else:
         data_quality = factor.dataQuality
-    warning_msg = "factor year mismatch" if year_mismatch else None
+    warning_parts = []
+    if year_mismatch:
+        warning_parts.append("factor year mismatch")
+    if ef_status and is_unverified:
+        warning_parts.append("factor verification not established")
+    if region_mismatch:
+        warning_parts.append(f"factor geography differs from reporting region ({factor.region} vs {region})")
+    if ambiguous_codes:
+        warning_parts.append(
+            f"ambiguous multiple active factors matched ({', '.join(ambiguous_codes)}); selected {factor.code or factor.name} deterministically"
+        )
+    warning_msg = "; ".join(warning_parts) if warning_parts else None
 
     return CalculationResultItem(
         activityId=activity.activityId,
@@ -321,6 +367,9 @@ def calculate_single_activity(
             "sourceStatus": ef_status,
             "verificationStatus": ef_status,
             "unverified": is_unverified,
+            "geographicProxy": region_mismatch,
+            "ambiguousSelection": bool(ambiguous_codes),
+            "ambiguousCodes": ambiguous_codes,
             "dataQuality": factor.dataQuality,
         },
         emissionsValue=emissions_kg,

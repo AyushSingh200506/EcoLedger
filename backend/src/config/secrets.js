@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { assertValidDatabaseConfig } = require('./createModel');
 
 const MIN_SECRET_LENGTH = 32;
 const REQUIRED_SECRETS = [
@@ -9,6 +10,7 @@ const REQUIRED_SECRETS = [
   'INTERNAL_SERVICE_SECRET',
 ];
 const DEFAULT_DEV_SECRETS_FILE = path.join(__dirname, '..', '..', '.dev-secrets.json');
+const PLACEHOLDER_PREFIXES = ['replace-with-', 'changeme', 'your-secret', 'example-'];
 
 const ephemeralSecrets = new Map();
 const warnedKeys = new Set();
@@ -18,10 +20,9 @@ function isProduction() {
 }
 
 function isDemoModeEnabled() {
-  if (isProduction()) {
-    return process.env.DEMO_MODE === 'true';
-  }
-  return process.env.DEMO_MODE !== 'false';
+  const authorizedEnvironment = process.env.NODE_ENV === 'development' ||
+    (process.env.NODE_ENV === 'test' && Boolean(process.env.NODE_TEST_CONTEXT));
+  return authorizedEnvironment && process.env.DEMO_MODE === 'true';
 }
 
 function isTest() {
@@ -30,6 +31,11 @@ function isTest() {
 
 function getDevSecretsPath() {
   return process.env.DEV_SECRETS_FILE || DEFAULT_DEV_SECRETS_FILE;
+}
+
+function isPlaceholderSecret(value) {
+  const low = String(value || '').trim().toLowerCase();
+  return PLACEHOLDER_PREFIXES.some((prefix) => low.startsWith(prefix));
 }
 
 function loadDevSecretsFile() {
@@ -62,15 +68,15 @@ function getSecret(envName) {
   const value = typeof raw === 'string' ? raw.trim() : '';
 
   if (isProduction()) {
-    if (!value || value.length < MIN_SECRET_LENGTH) {
+    if (!value || value.length < MIN_SECRET_LENGTH || isPlaceholderSecret(value)) {
       throw new Error(
-        `[Security Error] ${envName} must be configured and at least ${MIN_SECRET_LENGTH} characters in production.`
+        `[Security Error] ${envName} must be configured with a non-placeholder value of at least ${MIN_SECRET_LENGTH} characters in production.`
       );
     }
     return value;
   }
 
-  if (value) {
+  if (value && !isPlaceholderSecret(value)) {
     if (value.length < MIN_SECRET_LENGTH && !warnedKeys.has(`${envName}:short`)) {
       warnedKeys.add(`${envName}:short`);
       console.warn(
@@ -84,7 +90,7 @@ function getSecret(envName) {
     if (!isTest()) {
       const persisted = loadDevSecretsFile();
       const savedVal = typeof persisted[envName] === 'string' ? persisted[envName].trim() : '';
-      if (savedVal.length >= MIN_SECRET_LENGTH) {
+      if (savedVal.length >= MIN_SECRET_LENGTH && !isPlaceholderSecret(savedVal)) {
         ephemeralSecrets.set(envName, savedVal);
         return savedVal;
       }
@@ -113,13 +119,81 @@ function getSecret(envName) {
 }
 
 function validateSecrets() {
+  const resolved = {};
   for (const name of REQUIRED_SECRETS) {
-    getSecret(name);
+    resolved[name] = getSecret(name);
   }
-  if (isProduction() && isDemoModeEnabled()) {
+  if (isProduction()) {
+    if (resolved.JWT_ACCESS_SECRET === resolved.JWT_REFRESH_SECRET) {
+      throw new Error(
+        '[Security Error] JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct in production.'
+      );
+    }
+    if (
+      resolved.INTERNAL_SERVICE_SECRET === resolved.JWT_ACCESS_SECRET ||
+      resolved.INTERNAL_SERVICE_SECRET === resolved.JWT_REFRESH_SECRET
+    ) {
+      throw new Error(
+        '[Security Error] INTERNAL_SERVICE_SECRET must not reuse a JWT signing secret in production.'
+      );
+    }
+  }
+  if (isProduction() && process.env.DEMO_MODE === 'true') {
     console.warn(
-      '[SECURITY WARNING] DEMO_MODE=true is enabled in production! Demo accounts and /api/v1/auth/demo are active in a production environment.'
+        '[SECURITY WARNING] DEMO_MODE=true is ignored for demo authentication in production.'
     );
+  }
+}
+
+function validateHttpUrl(rawUrl, envName) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`[Config Error] ${envName} must be a valid URL.`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`[Config Error] ${envName} must use http:// or https:// protocol.`);
+  }
+}
+
+function validateRuntimeConfig() {
+  if (process.env.PORT !== undefined && process.env.PORT !== '') {
+    const portNum = Number(process.env.PORT);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      throw new Error('[Config Error] PORT must be an integer between 1 and 65535.');
+    }
+  }
+
+  if (process.env.PYTHON_SERVICE_URL !== undefined && process.env.PYTHON_SERVICE_URL.trim() !== '') {
+    validateHttpUrl(process.env.PYTHON_SERVICE_URL.trim(), 'PYTHON_SERVICE_URL');
+  }
+
+  if (process.env.PYTHON_SERVICE_TIMEOUT_MS !== undefined && process.env.PYTHON_SERVICE_TIMEOUT_MS.trim() !== '') {
+    const t = Number(process.env.PYTHON_SERVICE_TIMEOUT_MS);
+    if (!Number.isFinite(t) || t < 1000) {
+      throw new Error('[Config Error] PYTHON_SERVICE_TIMEOUT_MS must be a number >= 1000.');
+    }
+  }
+
+  if (process.env.CLIENT_URL !== undefined && process.env.CLIENT_URL.trim() !== '') {
+    const origins = process.env.CLIENT_URL.split(',').map((s) => s.trim()).filter(Boolean);
+    for (const origin of origins) {
+      if (origin === '*') {
+        throw new Error('[Config Error] CLIENT_URL wildcard "*" cannot be combined with credentialed cookies.');
+      }
+      validateHttpUrl(origin, 'CLIENT_URL');
+    }
+  }
+
+  assertValidDatabaseConfig();
+
+  if (isProduction()) {
+    if (process.env.DISABLE_RATE_LIMIT === 'true') {
+      console.warn(
+        '[Security Warning] DISABLE_RATE_LIMIT=true is ignored in production; auth rate limiting remains enforced.'
+      );
+    }
   }
 }
 
@@ -145,7 +219,9 @@ module.exports = {
   REQUIRED_SECRETS,
   isProduction,
   isDemoModeEnabled,
+  isPlaceholderSecret,
   validateSecrets,
+  validateRuntimeConfig,
   getJwtAccessSecret,
   getJwtRefreshSecret,
   getInternalServiceSecret,

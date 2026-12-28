@@ -286,9 +286,8 @@ test('fallback factor selection prefers an earlier year over a future year like 
   assert.equal((await Calculation.findById(calculation._id)).emissionFactor.reportingYear, 2022);
 });
 
-for (const [key, value] of Object.entries({ verificationStatus: 'TODO_VERIFY', sourceStatus: 'TODO_VERIFY',
-  dataQuality: 'estimated', validFrom: '2026-02-01', validTo: '2026-06-30',
-  scope: 1, subType: 'changed_grid', reportingYear: 2025 })) {
+for (const [key, value] of Object.entries({ dataQuality: 'estimated', validFrom: '2026-02-01',
+  validTo: '2026-06-30', subType: 'changed_grid' })) {
   test('factor revision recognizes a change to ' + key, async () => {
     const base = { ...seed[0], code: 'TEST_CHANGE_' + key, subType: 'test_' + key.toLowerCase() };
     await seedEmissionFactors([base]);
@@ -297,6 +296,40 @@ for (const [key, value] of Object.entries({ verificationStatus: 'TODO_VERIFY', s
     assert.deepEqual(rows.map(r => r.status), ['superseded', 'active']);
   });
 }
+
+test('factor revision recognizes coherent verificationStatus/sourceStatus change and rejects conflicting aliases (H38/H39)', async () => {
+  const base = { ...seed[0], code: 'TEST_CHANGE_verification', subType: 'test_verification' };
+  const conflict = { ...base, code: 'TEST_CONFLICT_verification', subType: 'test_conflict_ver' };
+  await seedEmissionFactors([base, conflict]);
+  await seedEmissionFactors([{ ...base, verificationStatus: 'TODO_VERIFY', sourceStatus: 'TODO_VERIFY' }]);
+  await assert.rejects(
+    seedEmissionFactors([{ ...conflict, sourceStatus: 'TODO_VERIFY' }]),
+    /status|verification/i
+  );
+  const rows = await EmissionFactor.find({ code: base.code }).sort({ version: 1 });
+  assert.deepEqual(
+    rows.map(r => [r.status, r.verificationStatus, r.sourceStatus]),
+    [['superseded', 'verified', 'verified'], ['active', 'TODO_VERIFY', 'TODO_VERIFY']]
+  );
+  const conflictActive = await EmissionFactor.findOne({ code: conflict.code, status: 'active' });
+  assert.equal(conflictActive.sourceStatus, conflictActive.verificationStatus);
+});
+
+test('invalid electricity Scope 1 revision is rejected and preserves Scope 2 active factor (H43)', async () => {
+  const base = { ...seed[0], code: 'TEST_SCOPE_electricity', subType: 'test_scope_elec' };
+  await seedEmissionFactors([base]);
+  await assert.rejects(seedEmissionFactors([{ ...base, scope: 1 }]), /scope/i);
+  const rows = await EmissionFactor.find({ code: base.code });
+  assert.deepEqual(rows.map(r => [r.status, r.scope]), [['active', 2]]);
+});
+
+test('factor revision preserves existing active version when only reportingYear changes', async () => {
+  const base = { ...seed[0], code: 'TEST_CHANGE_reportingYear', subType: 'test_reportingyear' };
+  await seedEmissionFactors([base]);
+  await seedEmissionFactors([{ ...base, reportingYear: 2025 }]);
+  const rows = await EmissionFactor.find({ code: base.code }).sort({ version: 1 });
+  assert.deepEqual(rows.map(r => r.status), ['active']);
+});
 
 test('zero factors rejected by Python cannot enter the active registry unchecked', async () => {
   const candidate = new EmissionFactor({ ...seed[0], code: 'TEST_ZERO', value: 0 });
@@ -420,6 +453,53 @@ test('passport PDF renders the roadmap payback interval it describes', async t =
   assert.ok(lines.includes('17.1') && lines.includes('63.9'), 'Only point estimates were printed');
 });
 
+test('passport separates UK geographic proxies from source-pending factors in preview and PDF', async t => {
+  const pdf = capturePdf(t);
+  const PDFDocument = require('pdfkit');
+  const output = t.mock.method(PDFDocument.prototype, 'text');
+  await add({ activityType: 'fuel', fuelType: 'diesel', quantity: 100, unit: 'litre' });
+  await add({ activityType: 'fuel', fuelType: 'lpg', quantity: 100, unit: 'kg' });
+  await add({ activityType: 'purchased_material', materialType: 'steel', quantity: 100, unit: 'kg' });
+  await idea({ ranges: { paybackMonths: { p10: 17.1, p50: 42, p90: 63.9 } } });
+  const { body } = await publish().expect(201);
+  const disclosures = body.passportData.disclosures;
+  const proxy = disclosures.find(d => d.startsWith('UK Secondary Factor Warning:'));
+  const pending = disclosures.find(d => d.startsWith('Illustrative / Unverified Factor Warning:'));
+  assert.match(proxy, /Diesel uses a UK DESNZ 2026 secondary factor as a geographic proxy for India/);
+  assert.doesNotMatch(proxy, /LPG|steel|Liquid fuel/i);
+  assert.match(pending, /IN_LPG_COMBUSTION_2026/);
+  assert.match(pending, /MAT_STEEL_VIRGIN_2026/);
+  const printed = output.mock.calls.map(call => String(call.arguments[0])).join(' ');
+  assert.match(printed, /Diesel uses a UK \(DESNZ 2026\) secondary factor as a geographic proxy/);
+  assert.match(printed, /LPG, Virgin steel use reference values whose sources are still pending verification/);
+  assert.match(printed, /P10-P90: 17.1-63.9 mo/);
+  assert.equal(pdf().subarray(0, 5).toString(), '%PDF-');
+  // Check the actual PDF content streams as well as the renderer calls.
+  const bytes = pdf();
+  const raw = bytes.toString('latin1');
+  const streams = /<<[\s\S]*?\/Length\s+(\d+)[\s\S]*?>>\r?\nstream\r?\n/g;
+  const tokens = [];
+  let stream;
+  while ((stream = streams.exec(raw)) !== null) {
+    const start = stream.index + stream[0].length;
+    const data = bytes.subarray(start, start + Number(stream[1]));
+    let decoded;
+    try { decoded = require('node:zlib').inflateSync(data).toString('latin1'); }
+    catch { decoded = data.toString('latin1'); }
+    for (const op of decoded.match(/\[[^\]]*\]\s*TJ|\((?:\\.|[^\\()])*\)\s*Tj|<[0-9a-fA-F\s]+>\s*Tj/g) || []) {
+      for (const token of op.match(/\((?:\\.|[^\\()])*\)|<[0-9a-fA-F\s]+>/g) || []) {
+        tokens.push(token[0] === '<'
+          ? Buffer.from(token.slice(1, -1).replace(/\s+/g, ''), 'hex').toString('latin1')
+          : token.slice(1, -1).replace(/\\([()\\])/g, '$1'));
+      }
+    }
+    streams.lastIndex = start + data.length;
+  }
+  const rendered = tokens.join('').replace(/\s+/g, ' ');
+  assert.match(rendered, /Diesel uses a UK \(DESNZ 2026\) secondary factor as a geographic proxy/);
+  assert.match(rendered, /sources are still pending verification/);
+});
+
 test('deleting a confirmed activity cannot strand verified evidence', async () => {
   const doc = await document();
   const res = await confirm(doc).expect(200);
@@ -450,9 +530,9 @@ test('registration failure cannot leave an orphan organization', async t => {
 test('failed activity creation does not leave a silently uncalculated entry', async t => {
   failWrite(t, Calculation, 'findOneAndUpdate');
   const res = await api('post', '/activities').send(power);
-  const rows = await Activity.find({ organizationId: org.id });
-  if (!rows.length) return assert.ok(res.status >= 400);
-  assert.equal((await Calculation.findOne({ activityId: rows[0].id }))?.status, 'pending_calculation');
+  assert.equal(res.status, 503);
+  assert.equal(res.body.recoveryRequired, true);
+  assert.ok(await Activity.findOne({ _id: res.body.activityId, organizationId: org.id }));
 });
 
 test('failed recalculation does not erase the last good result on edit', async t => {
@@ -466,9 +546,20 @@ test('failed recalculation does not erase the last good result on edit', async t
 
 test('failed evidence linkage cannot create an unlinked activity', async t => {
   const doc = await document();
-  failWrite(t, Document.prototype, 'save');
+  const stub = t.mock.method(Document, 'findOneAndUpdate', async () => {
+    throw new Error('Synthetic storage failure');
+  });
   await confirm(doc).expect(500);
   assert.equal(await Activity.countDocuments({ documentId: doc.id }), 0);
+  const unlinkedDoc = await Document.findById(doc.id).lean();
+  assert.equal(unlinkedDoc.linkedActivityId, null);
+  assert.equal(unlinkedDoc.verificationStatus, 'pending');
+
+  stub.mock.restore();
+  const retried = await confirm(doc).expect(200);
+  assert.equal(retried.body.document.verificationStatus, 'verified');
+  assert.equal(String(retried.body.document.linkedActivityId), String(retried.body.activity._id));
+  assert.equal(await Activity.countDocuments({ documentId: doc.id }), 1);
 });
 
 test('failed investment write preserves the previous decision', async t => {
@@ -491,7 +582,8 @@ test('failed report replacement preserves the previous active passport', async t
   await add();
   const existing = (await publish().expect(201)).body;
   failWrite(t, Report, 'create');
-  await publish().expect(500);
+  const failure = await publish().expect(503);
+  assert.equal(failure.body.recoveryRequired, true);
   assert.equal((await Report.findById(existing._id)).status, 'active');
 });
 

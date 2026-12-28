@@ -73,28 +73,27 @@ def aggregate_emissions(
                 emissionsKg=0.0,
                 sharePct=0.0,
             )
-        bucket[key].emissionsKg = round(bucket[key].emissionsKg + val, 2)
+        bucket[key].emissionsKg += val
 
-    total = round(s1 + s2 + s3, 2)
-    s1 = round(s1, 2)
-    s2 = round(s2, 2)
-    s3 = round(s3, 2)
+    raw_total = s1 + s2 + s3
+    total = round(raw_total, 2)
 
     def pct(part: float) -> float:
-        return round((part / total) * 100.0, 2) if total > 0 else 0.0
+        return round((part / raw_total) * 100.0, 2) if raw_total > 0 else 0.0
 
     hotspots = sorted(bucket.values(), key=lambda x: x.emissionsKg, reverse=True)
     for h in hotspots:
         h.sharePct = pct(h.emissionsKg)
+        h.emissionsKg = round(h.emissionsKg, 2)
 
     ci: Optional[float] = None
     if units_produced and units_produced > 0:
-        ci = round(total / units_produced, 4)
+        ci = round(raw_total / units_produced, 4)
 
     return AggregationSummary(
-        scope1Kg=s1,
-        scope2Kg=s2,
-        scope3Kg=s3,
+        scope1Kg=round(s1, 2),
+        scope2Kg=round(s2, 2),
+        scope3Kg=round(s3, 2),
         totalKg=total,
         scope1SharePct=pct(s1),
         scope2SharePct=pct(s2),

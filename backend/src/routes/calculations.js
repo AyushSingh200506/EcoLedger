@@ -9,15 +9,16 @@ const {
   getSummaryForPeriod,
   runCalculations,
 } = require('../services/calculationService');
-const { parsePeriodParam, parseYearParam } = require('../utils/validation');
+const { parsePeriodParam, parseYearParam, requireObjectBody, parseOptionalBoolean } = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
 
 router.post('/run', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const period = parsePeriodParam(req.body.period);
-    const recalculate = Boolean(req.body.recalculate);
+    const body = requireObjectBody(req, { allowEmpty: true });
+    const period = parsePeriodParam(body.period);
+    const recalculate = parseOptionalBoolean(body.recalculate, 'recalculate', false);
     const summary = await runCalculations({
       organizationId: req.organizationId,
       period: period || undefined,
@@ -33,7 +34,9 @@ router.get('/summary', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
     const year = parseYearParam(req.query.year);
+    const canWrite = ['owner', 'manager'].includes(req.user?.role);
     const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      skipAutoRetry: !canWrite,
       year: !period && year ? year : null,
     });
     res.json(summary);
@@ -46,7 +49,9 @@ router.get('/breakdown', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
     const year = parseYearParam(req.query.year);
+    const canWrite = ['owner', 'manager'].includes(req.user?.role);
     const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      skipAutoRetry: !canWrite,
       year: !period && year ? year : null,
     });
     res.json({
@@ -57,6 +62,11 @@ router.get('/breakdown', async (req, res, next) => {
       total: summary.total,
       scopeShares: summary.scopeShares,
       hotspots: summary.hotspots,
+      reportingRegion: summary.reportingRegion,
+      hasGeographicProxies: summary.hasGeographicProxies,
+      geographicProxyActivities: summary.geographicProxyActivities,
+      hasAmbiguousFactors: summary.hasAmbiguousFactors,
+      ambiguousActivities: summary.ambiguousActivities,
       hasUnverifiedFactors: summary.hasUnverifiedFactors,
       unverifiedCount: summary.unverifiedCount,
       unverifiedFactorCodes: summary.unverifiedFactorCodes,
@@ -119,7 +129,9 @@ router.get('/intensity', async (req, res, next) => {
   try {
     const period = parsePeriodParam(req.query.period);
     const year = parseYearParam(req.query.year);
+    const canWrite = ['owner', 'manager'].includes(req.user?.role);
     const summary = await getSummaryForPeriod(req.organizationId, period || undefined, {
+      skipAutoRetry: !canWrite,
       year: !period && year ? year : null,
     });
     res.json({

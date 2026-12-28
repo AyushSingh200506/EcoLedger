@@ -15,11 +15,12 @@ process.env.INTERNAL_SERVICE_SECRET = 'test-flow-internal-secret-32-chars!!';
 
 const app = require('../src/app');
 const { connectDB, disconnectDB } = require('../src/config/db');
-const { seedEmissionFactors } = require('../src/services/seedService');
+const { seedEmissionFactors, seedDemoCompany } = require('../src/services/seedService');
 const Activity = require('../src/models/Activity');
 const Calculation = require('../src/models/Calculation');
 const Organization = require('../src/models/Organization');
 const Recommendation = require('../src/models/Recommendation');
+const Report = require('../src/models/Report');
 
 function startPythonStub() {
   const seenOptimizePayloads = [];
@@ -221,6 +222,7 @@ describe('EcoLedger End-to-End Regression Flow Tests', () => {
     await new Promise((resolve) => pyServer.listen(0, '127.0.0.1', resolve));
     prevPyUrl = process.env.PYTHON_SERVICE_URL;
     process.env.PYTHON_SERVICE_URL = `http://127.0.0.1:${pyServer.address().port}`;
+    await seedDemoCompany();
   });
 
   after(async () => {
@@ -672,7 +674,7 @@ describe('EcoLedger End-to-End Regression Flow Tests', () => {
       });
     assert.equal(confElec.status, 200);
 
-    // Replaying confirm on already-verified document must return 409 (no double counting!)
+    // Replaying confirm with the same payload is idempotent (R05): returns 200 with existing linked Activity (no double counting)
     const replayConfirm = await request(app)
       .patch(`/api/v1/documents/${upElec.body._id}/confirm`)
       .set('Authorization', `Bearer ${tokenA}`)
@@ -683,7 +685,37 @@ describe('EcoLedger End-to-End Regression Flow Tests', () => {
         unit: 'kWh',
         reportingPeriodKey: '2026-11',
       });
-    assert.equal(replayConfirm.status, 409);
+    assert.equal(replayConfirm.status, 200);
+    assert.equal(String(replayConfirm.body.activity._id), String(confElec.body.activity._id));
+    assert.equal(
+      await Activity.countDocuments({ organizationId: orgIdA, invoiceNumber: 'HPSEB-IND-2026-8841' }),
+      1
+    );
+
+    // Conflicting confirm payload on already-verified document must return 409, and cross-tenant replay must return 404
+    const conflictConfirm = await request(app)
+      .patch(`/api/v1/documents/${upElec.body._id}/confirm`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 5300,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-11',
+      });
+    assert.equal(conflictConfirm.status, 409);
+
+    const crossTenantReplay = await request(app)
+      .patch(`/api/v1/documents/${upElec.body._id}/confirm`)
+      .set('Authorization', `Bearer ${tokenB}`)
+      .send({
+        activityType: 'electricity',
+        subType: 'grid',
+        quantity: 5200,
+        unit: 'kWh',
+        reportingPeriodKey: '2026-11',
+      });
+    assert.equal(crossTenantReplay.status, 404);
 
     // Manual entry with same invoiceNumber in same period must also return 409 unless allowDuplicate=true
     const dupInvManual = await request(app)
@@ -822,8 +854,11 @@ describe('EcoLedger End-to-End Regression Flow Tests', () => {
       .set('Authorization', `Bearer ${tokenA}`)
       .send({ period: '2026-11' });
     assert.equal(pdfNov.status, 201);
-    const novPdfText = extractPdfText(pdfNov.body.filePath);
-    fs.unlinkSync(pdfNov.body.filePath);
+    assert.equal(pdfNov.body.filePath, undefined);
+    const novReportRecord = await Report.findById(pdfNov.body._id).lean();
+    assert.ok(novReportRecord?.filePath);
+    const novPdfText = extractPdfText(novReportRecord.filePath);
+    fs.unlinkSync(novReportRecord.filePath);
     const compactNovPdf = novPdfText.replace(/\s+/g, '');
     assert.match(novPdfText, /Supporting Evidence:/);
     assert.ok(compactNovPdf.includes('electricity_bill_nov2026.pdf'));

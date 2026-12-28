@@ -183,7 +183,9 @@ def simulate_portfolio_uncertainty(
         c_sum = 0.0
         s_sum = 0.0
         ungrouped_co2 = 0.0
+        ungrouped_saving = 0.0
         grouped: Dict[str, List[Tuple[float, Optional[float]]]] = {}
+        grouped_saving: Dict[str, List[Tuple[float, Optional[float]]]] = {}
 
         for item in items:
             c_val = max(0.0, _sample_triangular(rng, item.capex))
@@ -191,13 +193,15 @@ def simulate_portfolio_uncertainty(
             e_val = max(0.0, _sample_triangular(rng, item.annualCo2))
 
             c_sum += c_val
-            s_sum += s_val
             if item.group and item.reductionFraction is not None and item.reductionFraction > 0:
                 grouped.setdefault(item.group, []).append((e_val, item.reductionFraction))
+                grouped_saving.setdefault(item.group, []).append((s_val, item.reductionFraction))
             else:
                 ungrouped_co2 += e_val
+                ungrouped_saving += s_val
 
         total_co2 = _combine_group_co2(ungrouped_co2, grouped)
+        s_sum = _combine_group_co2(ungrouped_saving, grouped_saving)
         pb = _compute_payback_draw(c_sum, s_sum)
 
         capex_draws.append(c_sum)

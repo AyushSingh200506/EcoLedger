@@ -42,14 +42,42 @@ export function getPlainFactorName({
     .trim()
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
-  if (rawCat && CATEGORY_PLAIN_NAMES[rawCat]) {
-    return CATEGORY_PLAIN_NAMES[rawCat];
-  }
-
   const code = String(factorCode || '').trim().toUpperCase();
   if (code && FACTOR_PLAIN_NAMES[code]) {
     return FACTOR_PLAIN_NAMES[code];
   }
+  if (rawCat && CATEGORY_PLAIN_NAMES[rawCat]) {
+    return CATEGORY_PLAIN_NAMES[rawCat];
+  }
 
   return name || sourceName || factorCode || 'Emission factor';
+}
+
+export function isSourcePending(factor) {
+  return Boolean(factor?.unverified || factor?.verificationStatus === 'TODO_VERIFY' ||
+    factor?.sourceStatus === 'TODO_VERIFY');
+}
+
+export function pendingFactorNames(snapshots = []) {
+  return [...new Set((Array.isArray(snapshots) ? snapshots : [])
+    .filter(isSourcePending)
+    .map(s => getPlainFactorName({ factorCode: s.code, sourceName: s.sourceName })))];
+}
+
+export function geographicProxyLabel(proxy) {
+  const code = proxy.code || proxy.factorCode;
+  const name = code && FACTOR_PLAIN_NAMES[code] ? FACTOR_PLAIN_NAMES[code] : proxy.activity || proxy.label || code || 'Emission factor';
+  const region = proxy.reportingRegion || 'the reporting region';
+  if (code === 'IN_DIESEL_COMBUSTION_2026' && String(proxy.factorRegion).toLowerCase() === 'uk') {
+    return `${name} uses UK DESNZ 2026 as a geographic proxy for ${region}`;
+  }
+  return `${name} (${proxy.factorRegion || 'Unknown region'} factor for ${region})`;
+}
+
+export function geographicProxyLabels(proxies = [], ukFactors = [], reportingRegion) {
+  if (proxies?.length) return proxies.map(geographicProxyLabel);
+  return (ukFactors || []).map(entry => {
+    const code = String(entry).split(' ')[0];
+    return geographicProxyLabel({ code, activity: entry, factorRegion: 'UK', reportingRegion });
+  });
 }

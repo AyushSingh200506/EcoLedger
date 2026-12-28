@@ -23,6 +23,7 @@ export default function Recommendations() {
   const [mode, setMode] = useState('max_co2');
   const [maxPaybackMonths, setMaxPaybackMonths] = useState('48');
   const [optResult, setOptResult] = useState(null);
+  const [optimizerError, setOptimizerError] = useState('');
   const [frontier, setFrontier] = useState(null);
   const [busy, setBusy] = useState(false);
   const [expandedAssumptions, setExpandedAssumptions] = useState({});
@@ -69,13 +70,18 @@ export default function Recommendations() {
   }, [maxCapex, budget]);
 
   useEffect(() => {
+    let active = true;
+    setOptResult(null);
+    setFrontier(null);
+    setOptimizerError('');
     if (!hasCalculatedActivity || recs.length === 0) {
-      setOptResult(null);
-      setFrontier(null);
       return;
     }
     const paybackVal = maxPaybackMonths === '' ? null : Number(maxPaybackMonths);
-    if (paybackVal !== null && (!Number.isFinite(paybackVal) || paybackVal <= 0)) return;
+    if (paybackVal !== null && (!Number.isFinite(paybackVal) || paybackVal <= 0)) {
+      setOptimizerError('Enter a positive payback cap or leave it blank.');
+      return;
+    }
 
     const timer = setTimeout(async () => {
       try {
@@ -91,14 +97,16 @@ export default function Recommendations() {
             maxPaybackMonths: paybackVal,
           }),
         ]);
-        setOptResult(optRes.data);
-        setFrontier(frRes.data);
+        if (active) {
+          setOptResult(optRes.data);
+          setFrontier(frRes.data);
+        }
       } catch {
-        // ignore transient errors while typing
+        if (active) setOptimizerError('Optimization failed. Please retry.');
       }
     }, 150);
 
-    return () => clearTimeout(timer);
+    return () => { active = false; clearTimeout(timer); };
   }, [budget, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod]);
 
   const handleGenerate = async () => {
@@ -136,7 +144,8 @@ export default function Recommendations() {
       </div>
 
       {/* Live Portfolio Optimizer & Pareto Frontier */}
-      <div className="bg-gradient-to-r from-slate-900 to-emerald-950 text-white rounded-xl p-5 shadow-md space-y-5">
+      {optimizerError && <div role="alert" className="text-sm text-amber-800">{optimizerError}</div>}
+      <div className="min-w-0 bg-gradient-to-r from-slate-900 to-emerald-950 text-white rounded-xl p-3 sm:p-5 shadow-md space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
@@ -160,7 +169,7 @@ export default function Recommendations() {
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col items-start sm:flex-row sm:flex-wrap sm:items-center gap-3">
             {/* Mode Toggle */}
             <div className="inline-flex rounded-lg bg-slate-800 p-1 border border-slate-700 text-xs">
               <button
@@ -200,7 +209,7 @@ export default function Recommendations() {
 
         {/* Budget Slider */}
         <div className="bg-white/5 border border-white/10 rounded-lg p-4 space-y-2">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-300 font-medium">Available Capital Budget</span>
             <strong className="text-base text-emerald-300">₹{Number(budget).toLocaleString()}</strong>
           </div>
@@ -213,7 +222,7 @@ export default function Recommendations() {
             onChange={(e) => setBudget(Number(e.target.value))}
             className="w-full accent-emerald-400 cursor-pointer"
           />
-          <div className="flex justify-between text-[11px] text-slate-400">
+          <div className="flex flex-wrap justify-between gap-1 text-[11px] text-slate-400">
             <span>₹0</span>
             <span>Eligible CAPEX Pool: ₹{maxCapex.toLocaleString()}</span>
           </div>
@@ -301,8 +310,8 @@ export default function Recommendations() {
 
             {/* Pareto Frontier Chart + Selected Actions Table */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-white/5 border border-white/10 rounded-lg p-4">
-                <div className="flex items-center justify-between mb-2">
+              <div className="min-w-0 bg-white/5 border border-white/10 rounded-lg p-3 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-semibold text-slate-200">
                     CO₂e vs. CAPEX Pareto Frontier
                   </span>
@@ -349,7 +358,7 @@ export default function Recommendations() {
                 </div>
               </div>
 
-              <div className="bg-white/5 border border-white/10 rounded-lg p-4 overflow-x-auto">
+              <div className="min-w-0 bg-white/5 border border-white/10 rounded-lg p-3 sm:p-4 overflow-x-auto">
                 <div className="text-xs font-semibold text-slate-200 mb-2">
                   Selected Actions ({optResult.selectedActions.length}) & Marginal Contribution
                 </div>
@@ -474,7 +483,7 @@ export default function Recommendations() {
               </div>
               <div>
                 <span className="text-slate-400 block">Payback / ROI</span>
-                <strong className="text-slate-900">{rec.paybackMonths} mo ({rec.roiPct}%)</strong>
+                <strong className="text-slate-900">{rec.paybackMonths == null ? 'never' : `${rec.paybackMonths} mo`} ({rec.roiPct}%)</strong>
                 {rec.ranges?.paybackMonths && (
                   <span className="block text-[10px] text-slate-400">
                     ({rec.ranges.paybackMonths.p10} to {rec.ranges.paybackMonths.p90} mo)

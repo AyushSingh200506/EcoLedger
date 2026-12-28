@@ -46,3 +46,23 @@ backend/generated_reports/*.pdf
 
 backend/data.zip
 backend/uploads.zip
+
+# Deployment exclusions — keep only the reviewed root environment template
+.env.*
+*.env
+!/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# Private sample documents and generated test artifacts
+/seed/sample_invoices/*.pdf
+.coverage
+htmlcov/
+playwright-report/
+test-results/

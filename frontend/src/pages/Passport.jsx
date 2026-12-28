@@ -4,6 +4,7 @@ import { Leaf, ShieldAlert } from 'lucide-react';
 import api from '../services/api';
 import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
 import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
+import { geographicProxyLabels, pendingFactorNames } from '../utils/factorLabels';
 
 export default function Passport() {
   const { token } = useParams();
@@ -51,12 +52,16 @@ export default function Passport() {
   }
 
   const { summary, dataQuality, activityRows, evidenceDocuments, ukSecondaryFactors, roadmap, disclosures } = passport;
+  const pendingNames = pendingFactorNames(passport.factorSnapshots);
+  const proxyLabels = geographicProxyLabels(
+    passport.geographicProxyFactors, ukSecondaryFactors, passport.reportingRegion
+  );
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4">
+    <div className="min-h-screen bg-slate-50 py-4 px-3 sm:py-8 sm:px-4">
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
-        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-3">
+        <div className="bg-white rounded-xl border border-slate-200 p-3 sm:p-6 shadow-sm space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center text-white">
@@ -64,7 +69,7 @@ export default function Passport() {
               </div>
               <div>
                 <h1 className="text-xl font-bold text-slate-900">{passport.title || 'Supplier Carbon Passport'}</h1>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-500 break-words">
                   {passport.organizationName} · Period: <strong>{passport.reportingPeriod}</strong> · Report ID:{' '}
                   <code>{passport.reportId}</code>
                 </p>
@@ -83,8 +88,8 @@ export default function Passport() {
           </div>
         </div>
 
-        {/* Unverified / UK Secondary Factor Notices */}
-        {(passport.hasUnverifiedFactors || ukSecondaryFactors?.length > 0) && (
+        {/* Unverified / Geographic Proxy Factor Notices */}
+        {(passport.hasUnverifiedFactors || ukSecondaryFactors?.length > 0 || passport.geographicProxyFactors?.length > 0) && (
           <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 text-xs space-y-1">
             {passport.hasUnverifiedFactors && (
               <div className="flex items-center gap-2">
@@ -92,12 +97,14 @@ export default function Passport() {
                 <span>
                   <strong>Unverified Factors Applied:</strong> One or more activities in this period use{' '}
                   <code>Unverified factor - source pending</code> emission factors and are flagged in the ledger below.
+                  {pendingNames.length > 0 && <> Source pending: {pendingNames.join(', ')}.</>}
                 </span>
               </div>
             )}
-            {ukSecondaryFactors?.length > 0 && (
+            {proxyLabels.length > 0 && (
               <div className="text-amber-800 pl-6">
-                <strong>UK Secondary Factor Proxy:</strong> Liquid fuel rows use UK DESNZ 2026 secondary factors rather than India-specific factors.
+                <strong>Geographic Proxy Factors:</strong>{' '}
+                {proxyLabels.join(' · ')}
               </div>
             )}
           </div>
@@ -153,7 +160,7 @@ export default function Passport() {
             <h2 className="text-sm font-semibold text-slate-900">Activity & Emission Factor Ledger</h2>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[640px] text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
                 <tr>
                   <th className="px-4 py-2.5">Period</th>
@@ -185,7 +192,12 @@ export default function Passport() {
                         <span className="inline-flex flex-wrap items-center gap-1.5">
                           <span>
                             {r.factorSourceName} (v{r.factorVersion}
-                            {r.factorRegion === 'UK' ? ' · UK secondary factor' : ''})
+                            {r.geographicProxy
+                              ? r.factorRegion === 'UK'
+                                ? ' · UK secondary factor'
+                                : ` · ${r.factorRegion} proxy factor`
+                              : ''}
+                            )
                             {r.markedIllustrative ? ' *' : ''}
                           </span>
                           {(r.unverifiedFactor || r.sourceStatus === 'TODO_VERIFY') && (
@@ -253,7 +265,7 @@ export default function Passport() {
                   </div>
                   <div className="text-slate-600">
                     CAPEX: ₹{rec.estimatedInvestment.toLocaleString()} · Savings: ₹{rec.annualCostSavings.toLocaleString()}/yr ·
-                    CO₂ Cut: {rec.annualEmissionReduction.toLocaleString()} kg/yr · Payback: {rec.paybackMonths} mo
+                    CO₂ Cut: {rec.annualEmissionReduction.toLocaleString()} kg/yr · Payback: {rec.paybackMonths == null ? 'never' : `${rec.paybackMonths} mo`}
                     {rec.ranges?.paybackMonths && (
                       <span className="text-slate-500">
                         {' '}({rec.ranges.paybackMonths.p10} to {rec.ranges.paybackMonths.p90} mo P10–P90)

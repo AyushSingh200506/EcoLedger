@@ -16,7 +16,7 @@
     "source": {
       "name": "CEA CO2 Baseline Database v22.0, FY 2025-26, weighted average",
       "url": "https://cea.nic.in/api/cdm-report-version/view-pdf/en/82",
-      "reference": "Table S (p. 1), Annexure-I (p. 22) & Appendix C Table B (p. 28); weighted average incl. RES, captive injection & cross-border transfers (not combined margin)"
+      "reference": "Table S (p. 1), Annexure-I (p. 22) & Appendix C Table B (p. 28); weighted average incl. RES, captive injection & cross-border transfers (not combined margin). Note: CEA publishes CO2-only (tCO2/MWh) for FY 2025-26 (Apr 2025-Mar 2026), applied conservatively as kgCO2e/kWh across reporting year 2026."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -41,7 +41,7 @@
     "source": {
       "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Diesel (100% mineral diesel, UK secondary factor)",
       "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
-      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1012_8_1; applied as UK secondary factor for India"
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1012_8_1; legacy IN_ code prefix retained; applied as UK geographic proxy when non-UK orgs lack national diesel factors."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -66,7 +66,7 @@
     "source": {
       "name": "UK Government GHG Conversion Factors 2026 (DESNZ/DEFRA) — Petrol (100% mineral petrol, UK secondary factor)",
       "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
-      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1018_8_1; applied as UK secondary factor for India"
+      "reference": "ghg-conversion-factors-2026-flat-format-revised.xlsx (v1.2), Sheet Factors by Category, ID 1_101_1018_8_1; 100% mineral petrol proxy. Does not credit India E20 (20% biogenic ethanol) blend because no official India E20 dataset was opened."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -89,8 +89,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "IPCC Guidelines for National GHG Inventories (Reference)",
-      "url": "https://www.ipcc-nggip.iges.or.jp/"
+      "name": "IPCC 2006 Guidelines Vol. 2 — LPG Reference Placeholder",
+      "url": "https://www.ipcc-nggip.iges.or.jp/public/2006gl/vol2.html",
+      "reference": "TODO_VERIFY: Close to IPCC 2006 Vol. 2 Ch. 1-2 CO2-only default (63,100 kg CO2/TJ x 47.3 TJ/Gg = 2.98463 kg CO2/kg); CH4/N2O and Indian NCV unverified (UK DESNZ 2026 LPG is 2.93936 kgCO2e/kg)."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -113,8 +114,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "IPCC / DEFRA Reference",
-      "url": "https://www.ipcc-nggip.iges.or.jp/"
+      "name": "IPCC 2006 Vol. 2 / UK DESNZ Volumetric Placeholder",
+      "url": "https://www.ipcc-nggip.iges.or.jp/public/2006gl/vol2.html",
+      "reference": "TODO_VERIFY: IPCC 2006 provides energy/mass defaults (56,100 kg CO2/TJ, 48.0 TJ/Gg), not universal m3; 2.02 approximates UK volumetric values (~2.02633 kgCO2e/m3) without opened India pipeline GCV verification."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -127,7 +129,7 @@
     "activityType": "purchased_material",
     "category": "purchased_goods",
     "subType": "steel",
-    "name": "Virgin Carbon Steel (BF-BOF Average)",
+    "name": "Crude Steel (Global All-Route Placeholder; BF-BOF Higher)",
     "region": "Global",
     "value": 1.85,
     "unit": "kgCO2e/kg",
@@ -137,8 +139,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "World Steel Association / GHG Protocol Cat 1 (Reference)",
-      "url": "https://worldsteel.org"
+      "name": "World Steel Association Sustainability Indicators (Placeholder)",
+      "url": "https://worldsteel.org/steel-topics/sustainability/sustainability-indicators/",
+      "reference": "TODO_VERIFY: 1.85 tCO2/t reflects worldsteel 2015 all-route global crude steel CO2 average (2022-2024 global avg is ~1.92). True BF-BOF virgin steel is higher (~2.32-2.34 tCO2/t in worldsteel 2024/2025; ~2.86 kgCO2e/kg UK DESNZ primary steel cans)."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -161,8 +164,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "World Steel Association / GHG Protocol Cat 1 (Reference)",
-      "url": "https://worldsteel.org"
+      "name": "World Steel Association Sustainability Indicators (Placeholder)",
+      "url": "https://worldsteel.org/steel-topics/sustainability/sustainability-indicators/",
+      "reference": "TODO_VERIFY: Generic scrap-EAF crude steel placeholder (~0.66-0.73 tCO2/t worldsteel global range; grid-dependent for regional India EAF supply chains)."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -186,7 +190,8 @@
     "verificationStatus": "TODO_VERIFY",
     "source": {
       "name": "DEFRA / EcoInvent Industry Average (Reference)",
-      "url": "https://ghgprotocol.org"
+      "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
+      "reference": "TODO_VERIFY: Placeholder industry average (3.10 kgCO2e/kg); UK DESNZ 2026 primary average plastics is ~3.17051 kgCO2e/kg."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -209,8 +214,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "UK DEFRA Material Use Factors (Reference)",
-      "url": "https://ghgprotocol.org"
+      "name": "UK DESNZ / DEFRA Material Use Cardboard Placeholder",
+      "url": "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
+      "reference": "TODO_VERIFY: Placeholder mixed/recycled board value (0.94 kgCO2e/kg); UK DESNZ 2026 primary Paper and board: board is ~1.198 kgCO2e/kg."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -223,7 +229,7 @@
     "activityType": "purchased_material",
     "category": "purchased_goods",
     "subType": "aluminum",
-    "name": "Primary Aluminum Ingots & Sheets",
+    "name": "Aluminum (General Blended Mix Placeholder; Primary Al Higher)",
     "region": "Global",
     "value": 8.24,
     "unit": "kgCO2e/kg",
@@ -233,8 +239,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "International Aluminium Institute (Reference)",
-      "url": "https://international-aluminium.org"
+      "name": "ICE Database v2.0 General Aluminium Placeholder (CO2-only; IAI Primary Al is higher)",
+      "url": "https://circularecology.com/embodied-carbon-footprint-database.html",
+      "reference": "TODO_VERIFY: 8.24 kgCO2/kg matches ICE v2.0 Aluminium General (blended ~33% recycled, CO2-only; CO2e 9.16). IAI global primary aluminium is ~14.3-14.8 kgCO2e/kg (2023-2024; 16-20 on coal grids)."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",
@@ -257,8 +264,9 @@
     "sourceStatus": "TODO_VERIFY",
     "verificationStatus": "TODO_VERIFY",
     "source": {
-      "name": "International Copper Association (Reference)",
-      "url": "https://copperalliance.org"
+      "name": "International Copper Association / ICE Literature Placeholder",
+      "url": "https://copperalliance.org",
+      "reference": "TODO_VERIFY: Refined copper / virgin copper literature placeholder (~3.5-4.5+ kgCO2e/kg range); primary ICA LCI dataset edition/table not opened."
     },
     "validFrom": "2026-01-01T00:00:00.000Z",
     "validTo": "2026-12-31T23:59:59.000Z",

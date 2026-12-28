@@ -1,0 +1,1416 @@
+{
+  "baselineHead": "9a701180dc82bc6d9802d8e788fce30ae55f884f",
+  "historicalAccepted": [
+    "R01",
+    "R02",
+    "R03",
+    "R04",
+    "R05",
+    "R06",
+    "R07",
+    "R08",
+    "R09",
+    "R12",
+    "R13"
+  ],
+  "note": "Current acceptance requires new evidence. Historical acceptance is retained separately. Original register transcribed from recovered planning response.",
+  "cases": [
+    {
+      "id": "R01",
+      "priority": "Critical",
+      "original": "H53. auth.js:193–220. Refresh verification and hash replacement are separate operations.",
+      "solution": "Atomically replace the stored refresh hash only when the user and expected current hash still match. Return credentials only after successful replacement.",
+      "acceptance": "Two concurrent refreshes produce one 200 and one 401. The old credential remains unusable. The winning credential works.",
+      "dependencies": "Independent. Preserve current rotation and organization checks.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 269
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: a refresh credential can be consumed only once under concurrency (HTTP 200 + 401)",
+        "backend/tests/phase1.test.js: signed-out access credentials cannot reopen the session (H54 tokenVersion)",
+        "backend/tests/api.test.js: refresh token rotation and logout invalidation"
+      ],
+      "regressionIds": [
+        "H53"
+      ],
+      "changedFiles": [
+        "backend/src/routes/auth.js",
+        "backend/src/middleware/auth.js",
+        "backend/src/models/User.js"
+      ],
+      "limitations": [
+        "LocalModel enforces single-process serialization rather than cross-process ACID storage"
+      ]
+    },
+    {
+      "id": "R02",
+      "priority": "Critical",
+      "original": "H70. organizations.js:88–108. Unknown roles default to manager.",
+      "solution": "Enforce an explicit role allowlist and reject invalid supplied roles before creating a user.",
+      "acceptance": "Unknown role returns 400/422 and creates no member. Valid owner, manager and viewer behavior remains authorized.",
+      "dependencies": "Independent. Check clients that omit role.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 270
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: unrecognized member roles cannot grant manager privileges (HTTP 400)"
+      ],
+      "regressionIds": [
+        "H70"
+      ],
+      "changedFiles": [
+        "backend/src/routes/organizations.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R03",
+      "priority": "High",
+      "original": "H77. app.js:27,67. Access and error logging can include complete share URLs.",
+      "solution": "Introduce safe request-path formatting for passport and share-revocation routes. Redact credentials from access and error logs.",
+      "acceptance": "Synthetic share credentials never appear in successful, failed or exceptional logs.",
+      "dependencies": "Independent. Preserve useful request diagnostics.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 271
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: access logs redact public passport credentials"
+      ],
+      "regressionIds": [
+        "H77"
+      ],
+      "changedFiles": [
+        "backend/src/app.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R04",
+      "priority": "High",
+      "original": "H72. app.js:50–68. Global error middleware exposes internal messages.",
+      "solution": "Separate approved public errors from private exceptions. Sanitize unexpected 5xx responses and retain safe diagnostic identifiers.",
+      "acceptance": "Synthetic storage errors return a generic response. Existing validation errors retain actionable messages.",
+      "dependencies": "Coordinate with R03. Preserve existing 400, 409 and 503 contracts.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 272
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: internal storage errors are not reflected to clients (generic HTTP 500)",
+        "backend/tests/phase1.test.js: viewer document list does not return raw invoice text (H71)"
+      ],
+      "regressionIds": [
+        "H72"
+      ],
+      "changedFiles": [
+        "backend/src/app.js",
+        "backend/src/routes/documents.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R05",
+      "priority": "Critical",
+      "original": "H58, historical E, current A. documents.js:125–158. Processing mutates verified documents.",
+      "solution": "Prevent reprocessing of linked or verified evidence. Guard both the initial processing transition and final OCR write against concurrent confirmation.",
+      "acceptance": "Corrected 5,207 kWh remains 5,207 after reprocessing attempts. Verified state, linkage, file metadata and extraction remain unchanged. Missing-file processing cannot invalidate verified evidence.",
+      "dependencies": "Independent of H48/H49 policy. Must address in-flight OCR completion.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 273
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: verified evidence cannot be overwritten by reprocessing (HTTP 409)",
+        "backend/tests/phase1.test.js: cannot confirm a document still uploaded/processing (H48/H49)",
+        "backend/tests/flow.test.js: idempotent replay and conflicting confirm guard"
+      ],
+      "regressionIds": [
+        "H58"
+      ],
+      "changedFiles": [
+        "backend/src/routes/documents.js"
+      ],
+      "limitations": [
+        "Cross-process recovery relies on intent AuditLog + MongoDB conditional updates; LocalModel uses in-process lock set"
+      ]
+    },
+    {
+      "id": "R06",
+      "priority": "High",
+      "original": "H50. documents.js:237–264 and activities.js:39–52. Duplicate overrides use truthiness.",
+      "solution": "Validate the optional override as a boolean. Only literal `true` can authorize a duplicate.",
+      "acceptance": "`\"false\"`, `\"true\"`, numbers and objects cannot bypass duplicate safeguards. Authorized literal `true` follows the existing workflow.",
+      "dependencies": "Before R09. Avoid changing legitimate manual override behavior.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 274
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r06-duplicate-override.test.js: 47 strict boolean allowDuplicate tests across POST /activities and PATCH /documents/:id/confirm",
+        "backend/tests/phase1.test.js: duplicate override requires an explicit boolean true"
+      ],
+      "regressionIds": [
+        "H50"
+      ],
+      "changedFiles": [
+        "backend/src/routes/activities.js",
+        "backend/src/routes/documents.js",
+        "backend/src/app.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R07",
+      "priority": "High",
+      "original": "H23. recommendations.js:179–214. Viewer GET requests can invoke persistent generation.",
+      "solution": "Separate recommendation retrieval from persistent generation. Ensure viewer requests cannot change stored decisions. Preserve established authorized retrieval behavior.",
+      "acceptance": "Viewer GET leaves recommendation IDs, periods, statuses and financial values unchanged. Cross-organization reads remain isolated.",
+      "dependencies": "Coordinate with R15. Existing owner GET behavior is exercised by baseline tests.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 275
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r07-recommendation-retrieval.test.js: read-only GET behavior for viewer/manager/owner with zero DB mutation",
+        "backend/tests/phase1.test.js: viewer recommendation reads cannot persist decisions or regenerate other periods"
+      ],
+      "regressionIds": [
+        "H23"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R08",
+      "priority": "Critical",
+      "original": "H7, H8, P11, P12. validation.js:1–59, Activity.js:24, calculator.py:97–130. Month patterns accept impossible values.",
+      "solution": "Enforce canonical calendar months in request validation, model validation, Node fallback and Python calculation input.",
+      "acceptance": "Months 00 and 13 are rejected. Months 01 and 12 remain valid. Invalid periods never produce calculated emissions.",
+      "dependencies": "Independent. Review existing malformed records without automatically modifying them.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 291
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r08-calendar-period.test.js & r08-calendar-period-mongoose.test.js: YYYY-01..YYYY-12 accepted, YYYY-00/YYYY-13/rollovers rejected across LocalModel & MongoDB",
+        "backend/tests/phase1.test.js: API rejects impossible reporting period 2026-00 and 2026-13",
+        "python-services/tests/test_r08_calendar_period.py & test_audit_regressions.py: invalid calendar months rejected across Pydantic and calculator"
+      ],
+      "regressionIds": [
+        "H7",
+        "H8",
+        "P11",
+        "P12"
+      ],
+      "changedFiles": [
+        "backend/src/utils/validation.js",
+        "backend/src/models/Activity.js",
+        "backend/src/models/Calculation.js",
+        "backend/src/models/Recommendation.js",
+        "backend/src/app.js",
+        "python-services/app/carbon/calculator.py",
+        "python-services/app/extraction/structurer.py"
+      ],
+      "limitations": [
+        "Pre-existing malformed database periods require external cleanup before re-saving"
+      ]
+    },
+    {
+      "id": "R09",
+      "priority": "Critical",
+      "original": "H52. activities.js:39–77, Activity.js:42. Duplicate checks precede an unprotected insert.",
+      "solution": "Enforce organization, period, activity type and normalized invoice identity through an atomic uniqueness mechanism. Keep intentional duplicate overrides distinguishable.",
+      "acceptance": "Concurrent ordinary submissions create exactly one activity. Different organizations and periods remain independent. Approved overrides remain possible.",
+      "dependencies": "R06. Requires duplicate preflight and index migration approval.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 292
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r09-invoice-uniqueness.test.js & r09-invoice-uniqueness-mongoose.test.js: normalized invoice uniqueness, concurrency barriers, PUT updates, overrides, and read-only legacy preflight",
+        "backend/tests/phase1.test.js: concurrent manual submissions cannot double count a single invoice"
+      ],
+      "regressionIds": [
+        "H52"
+      ],
+      "changedFiles": [
+        "backend/src/utils/validation.js",
+        "backend/src/config/localModel.js",
+        "backend/src/config/createModel.js",
+        "backend/src/config/db.js",
+        "backend/src/models/Activity.js",
+        "backend/src/services/invoiceUniquenessService.js",
+        "backend/src/routes/activities.js",
+        "backend/src/routes/documents.js",
+        "backend/src/app.js"
+      ],
+      "limitations": [
+        "LocalModel enforces unique indexes in-process; direct Activity.collection.insertOne bypasses schema normalization until startup preflight/backfill runs"
+      ]
+    },
+    {
+      "id": "R10",
+      "priority": "Critical",
+      "original": "H60, H61. activities.js:54–86,224–233, calculationService.js:251–368. Creation and editing can partially commit.",
+      "solution": "Separate calculation preparation from persistence. Atomically persist the activity and calculation, or retain a deliberate recoverable pending state. Preserve the previous valid calculation during edits until a replacement succeeds.",
+      "acceptance": "Injected failure leaves no silent orphan. Failed edit leaves quantity 3,000 and emissions 2,025 unchanged. Genuine Python outages retain supported pending behavior.",
+      "dependencies": "Persistence strategy required. Coordinate with R20. Avoid external HTTP calls inside long-running transactions.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 293
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: failed activity creation does not leave a silently uncalculated entry & failed recalculation preserves last good result on edit",
+        "backend/tests/phase21-remediation-verification.test.js: R10 LocalModel POST/PUT rollback parity"
+      ],
+      "regressionIds": [
+        "H60",
+        "H61"
+      ],
+      "changedFiles": [
+        "backend/src/routes/activities.js",
+        "backend/src/services/calculationService.js"
+      ],
+      "limitations": [
+        "Compensating rollback assumes deleteOne/findOneAndUpdate remains reachable after a Calculation failure"
+      ]
+    },
+    {
+      "id": "R11",
+      "priority": "Critical",
+      "original": "H51, H62. documents.js:208–320. Document confirmation creates an activity before safely completing linkage.",
+      "solution": "Use a conditional confirmation transition, database-level document linkage uniqueness and atomic document/activity persistence.",
+      "acceptance": "Concurrent confirmation creates one activity and one verified linkage. Injected linkage failure leaves no unlinked activity.",
+      "dependencies": "R05, R09, R10. Requires coordination with manual duplicate handling.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 294
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r11-confirmation-atomicity.test.js & r11-confirmation-atomicity-mongoose.test.js: concurrency, pending isolation, half-promoted retry, legacy activity compatibility across LocalModel & MongoDB",
+        "backend/tests/phase1.test.js: two simultaneous confirmations create one entry & failed evidence linkage leaves recoverable state"
+      ],
+      "regressionIds": [
+        "H51",
+        "H62"
+      ],
+      "changedFiles": [
+        "backend/src/routes/documents.js",
+        "backend/src/routes/activities.js",
+        "backend/src/services/calculationService.js",
+        "frontend/src/pages/Documents.jsx"
+      ],
+      "limitations": [
+        "Multi-document updates between Document and Activity rely on conditional state + AuditLog intent recovery rather than multi-doc replica-set transactions"
+      ]
+    },
+    {
+      "id": "R12",
+      "priority": "High",
+      "original": "H57. activities.js:256–273. Deleting an activity leaves its verified evidence linked.",
+      "solution": "Initially reject deletion of an evidence-linked activity with a clear conflict response. Preserve ordinary manual deletion. Define controlled reversal separately if required.",
+      "acceptance": "Linked evidence remains consistent. Manual deletion removes its calculation. No document retains an invalid activity reference.",
+      "dependencies": "Coordinate with R11. The proposed rejection behavior requires acceptance of the deletion workflow.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 295
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r12-linked-deletion.test.js & r12-linked-deletion-mongoose.test.js: HTTP 409 blocks deletion for linkedActivityId, documentId, or sourceType=document across LocalModel & MongoDB",
+        "backend/tests/phase1.test.js: deleting a confirmed activity cannot strand verified evidence"
+      ],
+      "regressionIds": [
+        "H57"
+      ],
+      "changedFiles": [
+        "backend/src/routes/activities.js"
+      ],
+      "limitations": [
+        "Cross-collection check on delete uses pre-check + atomic delete filter on Activity rather than a distributed lock"
+      ]
+    },
+    {
+      "id": "R13",
+      "priority": "High",
+      "original": "H59. auth.js:84–106. Organization creation precedes owner creation and session persistence.",
+      "solution": "Treat organization, owner and initial session persistence as one registration operation.",
+      "acceptance": "Injected user creation failure leaves no organization. Duplicate registration produces no orphan. Successful registration remains functional.",
+      "dependencies": "Database consistency strategy. Avoid unnecessary database locks during password processing.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 296
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r13-registration-atomicity.test.js & r13-registration-atomicity-mongoose.test.js: pre-generated IDs, inline refreshTokenHash, ambiguous write rollback, audit compensation across LocalModel & MongoDB",
+        "backend/tests/phase1.test.js: registration failure cannot leave an orphan organization"
+      ],
+      "regressionIds": [
+        "H59"
+      ],
+      "changedFiles": [
+        "backend/src/routes/auth.js"
+      ],
+      "limitations": [
+        "Append-only AuditLog outage appends ORG_REGISTRATION_ROLLED_BACK compensation event or fails honestly without returning 201"
+      ]
+    },
+    {
+      "id": "R14",
+      "priority": "Critical",
+      "original": "H55, H65. reportService.js:464–468,1133–1159, Report.js:30. Supersession and insertion are separate, with no active-report uniqueness guarantee.",
+      "solution": "Generate a uniquely named candidate PDF using the report identity. Complete file validation before atomic report replacement. Enforce one active report per organization/period. Clean failed candidate artifacts safely.",
+      "acceptance": "Concurrent publication leaves one active report. Failed publication preserves the previous active report and downloadable file.",
+      "dependencies": "Database and filesystem consistency strategy. Preserve H69 historical-link policy pending approval.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 297
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: active passport uniqueness under concurrent generation & failed report replacement preserves previous active passport",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: candidate PDF cleanup on failure, previous report & file restoration, and synchronized concurrent uniqueness"
+      ],
+      "regressionIds": [
+        "H55",
+        "H65"
+      ],
+      "changedFiles": [
+        "backend/src/models/Report.js",
+        "backend/src/services/reportService.js",
+        "backend/src/app.js"
+      ],
+      "limitations": [
+        "Single-process filesystem write + Mongo partial unique index on {organizationId, reportingPeriod} where status=active"
+      ]
+    },
+    {
+      "id": "R15",
+      "priority": "Critical",
+      "original": "H19–H22, H76. recommendations.js:109–164, Recommendation.js:43–44. Generation deletes or updates records across periods.",
+      "solution": "Make organization, period and measure code the recommendation identity. Use idempotent period-scoped writes and uniqueness enforcement. Preserve historical decisions and investment references.",
+      "acceptance": "All four October statuses survive November generation unchanged. Concurrent generation stores one recommendation per code and period.",
+      "dependencies": "R07. Migration preflight. H76 synchronization must remain meaningful if `deleteMany()` is removed.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 298
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: generation preserves previous month suggested/dismissed/accepted/implemented records",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: synchronized concurrency at Recommendation.create produces unique records per code/period and preserves historical months"
+      ],
+      "regressionIds": [
+        "H19",
+        "H20",
+        "H21",
+        "H22",
+        "H76"
+      ],
+      "changedFiles": [
+        "backend/src/models/Recommendation.js",
+        "backend/src/routes/recommendations.js"
+      ],
+      "limitations": [
+        "LocalModel enforces uniqueness per Node process"
+      ]
+    },
+    {
+      "id": "R16",
+      "priority": "Critical",
+      "original": "H26, H27, H63. recommendations.js:402–437, Investment.js. Estimates overwrite actual values and status updates partially commit.",
+      "solution": "Update actual expenditure and notes only when explicitly provided. Store estimates independently. Commit recommendation and investment transitions consistently.",
+      "acceptance": "Acceptance records no invented actual spending. ₹31,000 and existing notes survive implementation. Failed investment writes preserve the previous recommendation status.",
+      "dependencies": "R15 recommended first. H28 dismissal policy remains deferred.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 299
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: acceptance keeps actualInvestment=0, implementation preserves 31000/notes, failed investment write rolls back Recommendation status, dismissal cancels planned investment (H28)",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: negative actualInvestment rejected (400) and rollback parity across LocalModel & MongoDB"
+      ],
+      "regressionIds": [
+        "H26",
+        "H27",
+        "H63"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js"
+      ],
+      "limitations": [
+        "Compensation between Recommendation and Investment uses rollback update on Investment write failure"
+      ]
+    },
+    {
+      "id": "R17",
+      "priority": "Critical",
+      "original": "H64. seedService.js:72–80. Existing factor is superseded before its replacement succeeds.",
+      "solution": "Validate the candidate before performing an atomic version transition. Enforce a single active version per factor identity.",
+      "acceptance": "Failed replacement preserves exactly one original active version. Successful replacement creates one successor.",
+      "dependencies": "Persistence strategy. Preserve seed idempotency.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 315
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: failed factor replacement leaves an active version",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: pre-supersede candidate validation, create failure rollback, and uniq_active_emission_factor_code partial unique index"
+      ],
+      "regressionIds": [
+        "H64"
+      ],
+      "changedFiles": [
+        "backend/src/models/EmissionFactor.js",
+        "backend/src/services/seedService.js"
+      ],
+      "limitations": [
+        "LocalModel enforces partial active uniqueness per process"
+      ]
+    },
+    {
+      "id": "R18",
+      "priority": "High",
+      "original": "H38–H42, H44, H45. seedService.js:47–72, EmissionFactor.js:33–39. Revision detection omits accounting-relevant metadata.",
+      "solution": "Canonicalize factor metadata before comparison. Include verification, quality, validity dates, subtype and reporting year. Define deterministic verification-alias precedence and synchronization.",
+      "acceptance": "Valid semantic changes create a traceable revision. Identical seed input remains idempotent. Conflicting active aliases are prevented.",
+      "dependencies": "R17. Avoid repeated revisions caused solely by date formatting or normalization.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 316
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: recognizes changes to dataQuality/validFrom/validTo/subType/verification aliases, rejects conflicting single-alias updates, versions reportingYear+dates (H45), preserves reportingYear-only idempotency",
+        "backend/tests/api.test.js: Factor Versioning & region updates"
+      ],
+      "regressionIds": [
+        "H38",
+        "H39",
+        "H40",
+        "H41",
+        "H42",
+        "H44",
+        "H45"
+      ],
+      "changedFiles": [
+        "backend/src/models/EmissionFactor.js",
+        "backend/src/services/seedService.js",
+        "backend/tests/phase1.test.js"
+      ],
+      "limitations": [
+        "ReportingYear-only change intentionally remains non-versioning unless validity dates or accounting fields change"
+      ]
+    },
+    {
+      "id": "R19",
+      "priority": "High",
+      "original": "H43, H46. EmissionFactor.js, calculator.py:23. Scope validation and zero-factor compatibility differ between layers.",
+      "solution": "Enforce approved activity-to-scope rules. Align registry and calculator factor-value constraints. Reject incompatible candidates before activation.",
+      "acceptance": "Scope 1 grid revision produces an explicit validation failure and preserves Scope 2. Zero-factor policy works consistently end to end.",
+      "dependencies": "Requires zero-factor policy approval. R17.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 317
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: rejects value <= 0 at schema validation & rejects electricity Scope 1 preserving Scope 2",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: canonical scope validation across LocalModel & MongoDB"
+      ],
+      "regressionIds": [
+        "H43",
+        "H46"
+      ],
+      "changedFiles": [
+        "backend/src/models/EmissionFactor.js",
+        "python-services/app/carbon/calculator.py",
+        "backend/tests/phase1.test.js"
+      ],
+      "limitations": [
+        "Python EmissionFactorInput allows synthetic test scope overrides while Seed/EmissionFactor enforces canonical GHG scopes"
+      ]
+    },
+    {
+      "id": "R20",
+      "priority": "Critical",
+      "original": "H47. calculationService.js:251–277, Calculation.js:48. Recalculation overwrites the factor snapshot.",
+      "solution": "Preserve immutable prior snapshots while maintaining one current calculation per activity. Store revision provenance, previous operands, factor identity, calculation method and time.",
+      "acceptance": "Both 0.675 and 0.4 factor snapshots remain retrievable. Current totals count only the latest calculation.",
+      "dependencies": "R10, R17–R18. Historical storage design and growth require review.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 318
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: forced recalculation retains original factor snapshot in revisions[]",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: preserves 0.675 snapshot in revisions[] while counting only 0.4 in current totals across LocalModel & MongoDB"
+      ],
+      "regressionIds": [
+        "H47"
+      ],
+      "changedFiles": [
+        "backend/src/models/Calculation.js",
+        "backend/src/services/calculationService.js"
+      ],
+      "limitations": [
+        "Optimistic CAS retries up to 8 attempts on concurrent Calculation updates"
+      ]
+    },
+    {
+      "id": "R21",
+      "priority": "High",
+      "original": "H36, H37. calculationService.js:125–211, calculator.py:150–200,266. Node fallback differs from Python in precision and factor selection.",
+      "solution": "Establish shared calculation fixtures covering normalized units, factor priority, temporal fallback and rounding. Align Node fallback with the agreed Python behavior.",
+      "acceptance": "One litre of diesel produces 2.6616 kg CO₂e in both engines. The earlier 2022 factor wins over the future 2025 factor for the tested 2024 activity.",
+      "dependencies": "R08. Watch existing historical totals and rounding boundaries.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 319
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: fallback diesel precision (4 decimals) and earlier-year over future-year preference match Python",
+        "python-services/tests/test_remaining_remediation.py: test_r21_diesel_precision_and_historical_factor_preference"
+      ],
+      "regressionIds": [
+        "H36",
+        "H37"
+      ],
+      "changedFiles": [
+        "backend/src/services/calculationService.js",
+        "python-services/app/carbon/calculator.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R22",
+      "priority": "High",
+      "original": "H34. calculationService.js:530–584, activities.js:105–121, reportService.js:231–235. Estimated calculations and source verification are conflated.",
+      "solution": "Represent source verification, data quality and factor-year mismatch independently through summaries, activities and passports.",
+      "acceptance": "A verified expired factor remains source-verified while its result remains estimated with a mismatch disclosure. Genuine TODO_VERIFY factors remain flagged.",
+      "dependencies": "R18, R21. Existing transparency warnings must be preserved.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 320
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: checked factor outside validity is estimated without losing verified status",
+        "backend/tests/api.test.js: UK secondary diesel stays verified and activity_based while TODO_VERIFY factors flag unverified",
+        "backend/tests/r35-factor-units.test.js & phase21-remediation-verification.test.js: foreign electricity grid flagged estimated & missing verificationStatus never defaults to verified"
+      ],
+      "regressionIds": [
+        "H34"
+      ],
+      "changedFiles": [
+        "backend/src/services/calculationService.js",
+        "backend/src/routes/activities.js",
+        "python-services/app/carbon/calculator.py",
+        "backend/tests/r35-factor-units.test.js"
+      ],
+      "limitations": [
+        "Regional mismatch marking estimated applies to electricity grid factors (P13) rather than universal physical fuel combustion factors (UK DESNZ diesel/petrol)"
+      ]
+    },
+    {
+      "id": "R23",
+      "priority": "Critical",
+      "original": "H29. calculationService.js:420–457, reportService.js:59–71. Completeness is built primarily from existing calculation records.",
+      "solution": "Reconcile verified activity IDs against calculation records. Represent missing calculations explicitly in exclusions and completeness metadata without inventing zero emissions.",
+      "acceptance": "Every verified activity is accounted for as calculated or explicitly excluded. H30 pending-count control continues to pass.",
+      "dependencies": "R10 recommended. Do not introduce new recovery side effects under H24/H25.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 321
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: uncomputed verified activity visible in passport completeness during outages & pendingCount/excludedRecords reconciliation",
+        "backend/tests/phase1.test.js: viewer summary and public health probes remain read-only (H24/H25)"
+      ],
+      "regressionIds": [
+        "H29",
+        "H30"
+      ],
+      "changedFiles": [
+        "backend/src/services/calculationService.js",
+        "backend/src/services/reportService.js",
+        "backend/src/routes/calculations.js",
+        "backend/src/app.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R24",
+      "priority": "High",
+      "original": "H33. reportService.js:340–347. Zero Scope 3 emissions are treated as absence of material evidence.",
+      "solution": "Base absence-of-evidence disclosures on eligible record counts and status rather than aggregate numeric value.",
+      "acceptance": "A verified zero-quantity material record does not trigger a false absence disclosure. A genuinely absent material inventory retains the intended warning.",
+      "dependencies": "R23 recommended. Preserve existing report wording requirements.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 322
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: actual zero-quantity material row does not trigger false Scope 3 absence disclosure"
+      ],
+      "regressionIds": [
+        "H33"
+      ],
+      "changedFiles": [
+        "backend/src/services/reportService.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R25",
+      "priority": "Critical",
+      "original": "H12, H13, H14. recommendations.js:23–85. `buildPeriodMetrics()` manually interprets raw units and includes rejected activity input.",
+      "solution": "Reuse normalized calculation operands or an equivalent validated conversion contract. Exclude rejected quantities and unsupported conversions.",
+      "acceptance": "500 g becomes 0.5 kg and cannot trigger a 500 kg measure. Rejected diesel mass produces neither counted emissions nor litre-based savings.",
+      "dependencies": "R21 recommended. Preserve P8. Do not decide pending or missing-factor eligibility under H15/H16.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 342
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: small purchases in grams normalize cleanly, rejected/pending/incomplete records excluded from recommendations"
+      ],
+      "regressionIds": [
+        "H12",
+        "H13",
+        "H14"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js",
+        "backend/src/services/calculationService.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R26",
+      "priority": "High",
+      "original": "H18. recommendations.js:88–105. Recommendation factors prioritize specific 2026 codes.",
+      "solution": "Resolve factors applicable to the requested period and corresponding ledger baseline. Reconcile mixed factor versions explicitly.",
+      "acceptance": "Historical factor 0.5 produces annual reduction 1,350 kg, rather than 1,822.5 kg.",
+      "dependencies": "R18, R21, R25. Distinguish historical factor selection from fallback provenance.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 343
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: historical recommendations use same period factor as ledger (2023-10)",
+        "backend/tests/phase21-remediation-verification.test.js: 2024-04 with 2022/2025 factors reconciles earlier 2022 ledger factor cleanly"
+      ],
+      "regressionIds": [
+        "H18"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js"
+      ],
+      "limitations": [
+        "Ledger factor reconciliation triggers when an active factor for that activityType exists in EmissionFactor registry so emergency fallback disclosures (H74) remain detectable"
+      ]
+    },
+    {
+      "id": "R27",
+      "priority": "High",
+      "original": "H17. recommendations.js:66–70,352–383, optimizer.py:677–682. Steel substitution applies to all material spending.",
+      "solution": "Track steel-specific expenditure and forward it explicitly to the simulation service. Preserve compatibility for existing payloads.",
+      "acceptance": "Adding ₹95,000 of plastic spend leaves the original ₹200 steel savings unchanged.",
+      "dependencies": "R25. Update request contracts consistently.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 344
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: changing non-steel spend leaves steel substitution savings unchanged"
+      ],
+      "regressionIds": [
+        "H17"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R28",
+      "priority": "Critical",
+      "original": "P15, P16. optimizer.py:616–675. Diesel reduction is applied to all Scope 1 emissions.",
+      "solution": "Calculate diesel-specific baseline emissions using applicable litres and factor, bound savings to the eligible component and preserve unrelated fuels.",
+      "acceptance": "Zero diesel leaves 298 kg unchanged. Mixed scenario produces approximately 497.62 kg. Diesel-only control remains correct.",
+      "dependencies": "Can begin independently with Python fixtures. Integrate with R25 and R26.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 345
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py & test_remaining_remediation.py: diesel lever bounded to diesel baseline emissions cleanly across mixed fuels and 0 diesel"
+      ],
+      "regressionIds": [
+        "P15",
+        "P16"
+      ],
+      "changedFiles": [
+        "python-services/app/recommendations/optimizer.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R29",
+      "priority": "High",
+      "original": "H74, H75. recommendations.js:109–161, rules.py:299–338,377–385, internal.py:186–216. Fallback metadata is discarded and tariff assumptions are insufficiently represented.",
+      "solution": "Carry structured factor provenance and tariff magnitude, units and source through scoring, recommendation persistence and presentation.",
+      "acceptance": "Actual fallback keys survive persistence. ₹8.40/kWh is traceable when used. Explicit ₹10/kWh pricing remains correct.",
+      "dependencies": "R15, R25–R26. Clarify genuine zero-cost electricity treatment.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 346
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: persists missing grid emergency factor disclosure and fallback tariff provenance",
+        "python-services/tests/test_remaining_remediation.py: test_r29_tariff_has_machine_readable_value_units_and_source"
+      ],
+      "regressionIds": [
+        "H74",
+        "H75"
+      ],
+      "changedFiles": [
+        "backend/src/routes/recommendations.js",
+        "python-services/app/recommendations/rules.py"
+      ],
+      "limitations": [
+        "Illustrative fallback INR tariffs remain marked ASSUMPTION / TODO_VERIFY when invoice costs are omitted or zero"
+      ]
+    },
+    {
+      "id": "R30",
+      "priority": "High",
+      "original": "P20. rules.py:268–279. Zero savings produce a fabricated 99-month payback.",
+      "solution": "Represent unavailable payback explicitly using an agreed nullable contract. Update Python schemas, MongoDB model and affected UI/PDF consumers.",
+      "acceptance": "A positive-cost measure with zero savings has no finite payback. Optimizer eligibility and uncertainty remain consistent.",
+      "dependencies": "Requires coordinated schema and presentation changes. Preserve valid zero-capex behavior.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 347
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py: test_no_savings_has_no_finite_payback (None/never)",
+        "backend/tests/phase1.test.js & api.test.js: nullable paybackMonths persisted and rendered safely"
+      ],
+      "regressionIds": [
+        "P20"
+      ],
+      "changedFiles": [
+        "python-services/app/recommendations/rules.py",
+        "backend/src/models/Recommendation.js",
+        "backend/src/services/reportService.js",
+        "frontend/src/pages/Dashboard.jsx",
+        "frontend/src/pages/Recommendations.jsx",
+        "frontend/src/pages/Passport.jsx"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R31",
+      "priority": "High",
+      "original": "H11. activities.js:57–63, documents.js:269–274, Activity.js:114–115. Route defaults override model classification.",
+      "solution": "Centralize combustion-category resolution and preserve explicit valid usage categories. Align manual and document entry with the vehicle-labelled petrol preset.",
+      "acceptance": "Vehicle petrol defaults to mobile combustion. Explicit valid stationary usage remains possible.",
+      "dependencies": "Independent. Avoid universally classifying every petrol activity as mobile.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 369
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: petrol vehicle entries use mobile_combustion",
+        "backend/tests/phase21-remediation-verification.test.js & phase21-remediation-mongoose.test.js: both manual POST and document confirmation default petrol to mobile_combustion while preserving explicit stationary_combustion"
+      ],
+      "regressionIds": [
+        "H11"
+      ],
+      "changedFiles": [
+        "backend/src/models/Activity.js",
+        "backend/src/routes/activities.js",
+        "backend/src/routes/documents.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R32",
+      "priority": "High",
+      "original": "H9, F11. auth.js:91, CompanyProfile.jsx:28. Truthy defaults replace zero capacity.",
+      "solution": "Distinguish omitted, invalid and explicitly zero capacity in registration and profile forms.",
+      "acceptance": "Zero survives registration, loading, editing and saving. Omitted capacity retains the documented default.",
+      "dependencies": "Independent. Avoid unintentionally changing existing default values.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 370
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: registration preserves explicitly zero capacity",
+        "frontend/tests/phase1.test.cjs: a zero production capacity survives a profile edit"
+      ],
+      "regressionIds": [
+        "H9",
+        "F11"
+      ],
+      "changedFiles": [
+        "backend/src/routes/auth.js",
+        "frontend/src/pages/CompanyProfile.jsx"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R33",
+      "priority": "Critical",
+      "original": "H10, F6. calculationService.js:11–23,609–633, Analytics.jsx:39,121. Explicit zero output becomes assumed capacity and UI prevents zero input.",
+      "solution": "Preserve reported zero output. Permit zero submission. Calculate intensity only when the denominator is positive. Distinguish a shutdown from missing production.",
+      "acceptance": "Zero production returns reported zero and null intensity. A shutdown can be saved. Existing assumed-capacity and positive-production controls remain valid.",
+      "dependencies": "R32 recommended. Review annual aggregation with mixed zero and positive months.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 371
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: reported zero output cannot be replaced by rated capacity",
+        "frontend/tests/phase1.test.cjs: assumed capacity never prefilled & shutdown month supports min=0"
+      ],
+      "regressionIds": [
+        "H10",
+        "F6"
+      ],
+      "changedFiles": [
+        "backend/src/services/calculationService.js",
+        "frontend/src/pages/Analytics.jsx"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R34",
+      "priority": "High",
+      "original": "P14. aggregator.py:52–88. Hotspots are rounded after each addition.",
+      "solution": "Accumulate full-precision category values and round after aggregation. Calculate percentages from a consistent basis.",
+      "acceptance": "Single hotspot equals 0.68 kg and 100%, replacing the recorded 1 kg and 147.06%.",
+      "dependencies": "Independent. Include multi-category rounding and zero-total tests.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 372
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py & test_remaining_remediation.py: full-precision accumulation before rounding yields exact 100% hotspot share"
+      ],
+      "regressionIds": [
+        "P14"
+      ],
+      "changedFiles": [
+        "python-services/app/carbon/aggregator.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R35",
+      "priority": "Critical",
+      "original": "P1, P2, P3. structurer.py:280–303,337–348. Optional unit expressions discard valid mass units.",
+      "solution": "Reuse canonical mass-unit normalization, recognize complete unit tokens and prevent unrecognized explicit units from silently defaulting to kilograms.",
+      "acceptance": "500 g → 0.5 kg, 2 tonnes LPG → 2,000 kg, project-specific 1 ton alias → 1,000 kg. Plural-tonnes control passes.",
+      "dependencies": "Coordinate with factors.py. Preserve extraction confidence and warnings.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 373
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_r35_invoice_mass.py & test_audit_regressions.py: 500 g -> 0.5 kg, 2 tonne -> 2000 kg, 1 ton -> 1000 kg, unknown units rejected",
+        "backend/tests/r35-factor-units.test.js & phase21-remediation-verification.test.js: full confirm -> normalize -> calculate -> summary flow for grams/tonnes"
+      ],
+      "regressionIds": [
+        "P1",
+        "P2",
+        "P3"
+      ],
+      "changedFiles": [
+        "python-services/app/extraction/structurer.py",
+        "python-services/app/carbon/factors.py",
+        "backend/src/routes/activities.js",
+        "frontend/src/pages/Activities.jsx"
+      ],
+      "limitations": [
+        "Mass-to-volume fuel conversions intentionally disallowed without fuel-specific density data"
+      ]
+    },
+    {
+      "id": "R36",
+      "priority": "High",
+      "original": "P4, P5. structurer.py:307–318. Generic product shape takes precedence over named materials.",
+      "solution": "Prioritize explicit material identities over generic shape keywords and retain recycled-steel specificity.",
+      "acceptance": "Aluminium sheet resolves to aluminum. Copper sheet resolves to copper. Steel sheet remains steel.",
+      "dependencies": "Independent. Handle genuinely ambiguous invoices conservatively.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 374
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py & test_remaining_remediation.py: Aluminium/Copper/Steel/Recycled steel sheet priority"
+      ],
+      "regressionIds": [
+        "P4",
+        "P5"
+      ],
+      "changedFiles": [
+        "python-services/app/extraction/structurer.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R37",
+      "priority": "High",
+      "original": "P6, P9, P10. structurer.py:160–174,391–419. Invoice date overrides explicit billing month and AI dates lack calendar validation.",
+      "solution": "Parse issue date and billing period independently. Prefer explicitly identified billing periods. Validate real calendar dates and months for AI output.",
+      "acceptance": "December issue date retains November billing month. Month 13 and February 30 receive field-specific correction, warning or rejection.",
+      "dependencies": "R08. Preserve existing supported date formats and invoice-date exclusions.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 375
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py & test_remaining_remediation.py: independent billingMonth parsing and YYYY-MM-DD calendar date validation"
+      ],
+      "regressionIds": [
+        "P6",
+        "P9",
+        "P10"
+      ],
+      "changedFiles": [
+        "python-services/app/extraction/structurer.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R38",
+      "priority": "Medium",
+      "original": "P7. extractor.py:39–61. Successful fallback extraction is always labelled `pdfplumber`.",
+      "solution": "Record the engine that actually produced usable invoice text.",
+      "acceptance": "Fallback reports `pypdf`. Primary extraction reports `pdfplumber`. Failure paths retain appropriate diagnostics.",
+      "dependencies": "Independent. Do not rewrite existing historical provenance automatically.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 376
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "python-services/tests/test_audit_regressions.py & test_remaining_remediation.py: reports pdfplumber vs pypdf fallback vs pdf_error accurately"
+      ],
+      "regressionIds": [
+        "P7"
+      ],
+      "changedFiles": [
+        "python-services/app/ocr/extractor.py"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R39",
+      "priority": "High",
+      "original": "F1, F4. Activities.jsx:204–218,486. Zero confidence becomes 70%, and confirmation always announces successful recalculation.",
+      "solution": "Preserve explicit zero confidence. Determine confirmation messaging from the submitted activity's calculation or exclusion status.",
+      "acceptance": "Zero displays as 0%. Pending entries are described as pending and excluded from current totals. Successful entries retain success feedback.",
+      "dependencies": "Coordinate with R23. Avoid using another activity's pending status to classify the current submission.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 400
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "frontend/tests/phase1.test.cjs: zero extraction confidence shown as 0% & pending confirmation shows pending warning instead of recalculated success"
+      ],
+      "regressionIds": [
+        "F1",
+        "F4"
+      ],
+      "changedFiles": [
+        "frontend/src/pages/Activities.jsx"
+      ],
+      "limitations": [
+        "Verified under shallow Node/esbuild React harness + Vite production build rather than full browser E2E runner"
+      ]
+    },
+    {
+      "id": "R40",
+      "priority": "High",
+      "original": "F7. AuthContext.jsx:46–64. Every session-loading exception clears authentication.",
+      "solution": "Distinguish invalid authentication from transient network and server failures. Provide retry behavior while withholding protected content until session validation succeeds.",
+      "acceptance": "Temporary outage preserves retry capability. Invalid or expired credentials still clear the session.",
+      "dependencies": "Independent of F10 storage policy. Review api.js.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 401
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "frontend/tests/phase1.test.cjs: transient session error preserves stored credential for retry & login keeps bearer tokens in memory (F10)"
+      ],
+      "regressionIds": [
+        "F7"
+      ],
+      "changedFiles": [
+        "frontend/src/context/AuthContext.jsx",
+        "frontend/src/services/api.js",
+        "frontend/src/App.jsx"
+      ],
+      "limitations": [
+        "Verified under shallow React harness + Vite build"
+      ]
+    },
+    {
+      "id": "R41",
+      "priority": "Medium",
+      "original": "F8. Reports.jsx:52–69. Preview failures collapse into null state.",
+      "solution": "Represent loading, empty, failed and successful preview states separately. Add retry and prevent stale period responses.",
+      "acceptance": "Failed preview displays a recoverable message. Successful retry restores the selected period's preview.",
+      "dependencies": "Independent. Distinguish a genuine empty period from service failure.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 402
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "frontend/tests/phase1.test.cjs: failed passport preview presents recoverable retry state with stale-period protection"
+      ],
+      "regressionIds": [
+        "F8"
+      ],
+      "changedFiles": [
+        "frontend/src/pages/Reports.jsx"
+      ],
+      "limitations": [
+        "Verified under shallow React harness + Vite build"
+      ]
+    },
+    {
+      "id": "R42",
+      "priority": "High",
+      "original": "F9. Dashboard.jsx:43–60. One rejected request prevents valid summary data reaching the UI.",
+      "solution": "Load inventory and optional widgets independently, handle partial failures and prevent undefined totals from appearing as measured zero.",
+      "acceptance": "A successful 675 kg inventory remains visible when recommendations fail. No unhandled effect rejection.",
+      "dependencies": "Independent. Preserve selected-period cancellation and tenant isolation.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 403
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "frontend/tests/phase1.test.cjs: unavailable recommendation service does not clear valid 675 kg inventory or leave unhandled rejections"
+      ],
+      "regressionIds": [
+        "F9"
+      ],
+      "changedFiles": [
+        "frontend/src/pages/Dashboard.jsx"
+      ],
+      "limitations": [
+        "Verified under shallow React harness + Vite build"
+      ]
+    },
+    {
+      "id": "R43",
+      "priority": "High",
+      "original": "F12, F13. Recommendations.jsx:71–102. Debounce cleanup does not invalidate earlier in-flight responses.",
+      "solution": "Associate optimization responses with the request inputs. Ignore superseded responses, distinguish stale results and surface failed calculations.",
+      "acceptance": "Late response cannot replace 222 kg/year with 111 kg/year. Failed optimization cannot present an older portfolio as current.",
+      "dependencies": "Independent. Include budget, period, payback and mode changes.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 404
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "frontend/tests/phase1.test.cjs: late optimizer response cannot overwrite current budget & failed optimization clears stale portfolio"
+      ],
+      "regressionIds": [
+        "F12",
+        "F13"
+      ],
+      "changedFiles": [
+        "frontend/src/pages/Recommendations.jsx"
+      ],
+      "limitations": [
+        "Verified under shallow React harness + Vite build"
+      ]
+    },
+    {
+      "id": "R44",
+      "priority": "Medium",
+      "original": "H56. reportService.js:969–1027. PDF describes ranges while printing point estimates only.",
+      "solution": "Render available payback intervals for the corresponding roadmap measure and handle unavailable payback consistently.",
+      "acceptance": "The test interval of 17.1–63.9 months appears with the correct measure. Existing PDF size and layout tests remain satisfied.",
+      "dependencies": "Coordinate with R30. Verify actual PDF text and page layout in addition to PDFKit calls.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 405
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/phase1.test.js: passport PDF renders P10-P90 payback intervals alongside title",
+        "backend/tests/flow.test.js & api.test.js: full PDF generation under 3 pages"
+      ],
+      "regressionIds": [
+        "H56"
+      ],
+      "changedFiles": [
+        "backend/src/services/reportService.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R45",
+      "priority": "High",
+      "original": "H1, H2. localModel.js:34–63. Corrupt reads and failed writes are caught without propagating failure.",
+      "solution": "Fail safely on invalid persisted data. Use validated, atomic file replacement and ensure failed persistence does not acknowledge an inconsistent in-memory mutation.",
+      "acceptance": "Corrupt JSON cannot silently become an empty ledger. Simulated disk failure is observable and prior valid state survives.",
+      "dependencies": "Independent. Preserve explicit persistence-disabled behavior. No existing application data should be rewritten during testing.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 434
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r45-r48-persistence.test.js: corrupt JSON fails closed & injected write/fsync/rename errors preserve disk + memory state atomically"
+      ],
+      "regressionIds": [
+        "H1",
+        "H2"
+      ],
+      "changedFiles": [
+        "backend/src/config/localModel.js"
+      ],
+      "limitations": [
+        "LocalModel persistence durability guarantees apply within single Node process"
+      ]
+    },
+    {
+      "id": "R46",
+      "priority": "High",
+      "original": "H3, H4. localModel.js:249–273, User.js, Activity.js. Local validation omits constraints enforced by MongoDB.",
+      "solution": "Centralize applicable validation and uniqueness checks across creation, bulk insertion and update operations.",
+      "acceptance": "Normalized duplicate user emails and negative expenditure are rejected consistently in both storage modes.",
+      "dependencies": "Coordinate with R09 and R13. Existing local data may require a separate compatibility review.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 435
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r45-r48-persistence.test.js: create/insertMany/update/save enforce normalized uniqueness and negative expenditure checks identically"
+      ],
+      "regressionIds": [
+        "H3",
+        "H4"
+      ],
+      "changedFiles": [
+        "backend/src/config/localModel.js",
+        "backend/src/config/createModel.js",
+        "backend/src/models/Activity.js",
+        "backend/src/models/EmissionFactor.js",
+        "backend/src/models/User.js"
+      ],
+      "limitations": [
+        "None"
+      ]
+    },
+    {
+      "id": "R47",
+      "priority": "Medium",
+      "original": "H5. localModel.js:86–106. Unsupported query operators are ignored.",
+      "solution": "Implement the comparison operators required by the application and reject unsupported operator expressions explicitly.",
+      "acceptance": "A value of 1 cannot match `$gt: 2`. Unknown operators never broaden a result set.",
+      "dependencies": "Independent. Verify existing `$in`, `$ne` and normal equality behavior.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 436
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r45-r48-persistence.test.js: $gt/$in/$ne/$type supported and unknown/malformed query operators fail closed with TypeError"
+      ],
+      "regressionIds": [
+        "H5"
+      ],
+      "changedFiles": [
+        "backend/src/config/localModel.js"
+      ],
+      "limitations": [
+        "LocalModel supports the application operator subset rather than arbitrary aggregation pipelines"
+      ]
+    },
+    {
+      "id": "R48",
+      "priority": "High",
+      "original": "H6. localModel.js:231–245. Saving a stale cloned document replaces the entire current record.",
+      "solution": "Introduce revision-aware saves or controlled field-level updates. Ensure all mutation paths consistently update the revision.",
+      "acceptance": "Independent changes survive or the stale update produces an explicit conflict. No acknowledged field is silently reverted.",
+      "dependencies": "R45. Review compatibility with existing local model wrappers and mutation methods.",
+      "source": {
+        "turn": "01a2b3ad-85fc-7180-963f-e34e289e8845",
+        "line": 437
+      },
+      "status": "ACCEPTED",
+      "verification": [
+        "backend/tests/r45-r48-persistence.test.js: competing saves, conditional updates, and deleted records raise HTTP 409 conflict cleanly"
+      ],
+      "regressionIds": [
+        "H6"
+      ],
+      "changedFiles": [
+        "backend/src/config/localModel.js"
+      ],
+      "limitations": [
+        "Single-process optimistic concurrency via in-memory revision numbers (__v)"
+      ]
+    }
+  ],
+  "supplementalVerification": {
+    "note": "The 48 case entries and the summary below retain their original acceptance evidence. This index adds later regression suites; execution results must be checked in the relevant run. A suite reference alone does not establish a live deployment or Atlas result.",
+    "suites": [
+      {
+        "area": "PR01 session continuity",
+        "files": ["backend/tests/pr01-session-cookies.test.js", "backend/tests/pr01-session-cookies-mongoose.test.js", "frontend/tests/pr01-session-continuity.test.cjs", "frontend/e2e/auth-session.spec.js"]
+      },
+      {
+        "area": "PR03 request validation",
+        "files": ["backend/tests/pr03-request-validation.test.js", "backend/tests/pr03-request-validation-mongoose.test.js"]
+      },
+      {
+        "area": "PR04 query and path validation and session error handling",
+        "files": ["backend/tests/pr04-query-path-validation.test.js", "backend/tests/pr04-query-path-validation-mongoose.test.js", "frontend/tests/pr01-session-continuity.test.cjs"]
+      },
+      {
+        "area": "PR05 security boundaries",
+        "files": ["backend/tests/pr05-security-boundaries.test.js", "backend/tests/pr05-security-boundaries-mongoose.test.js"]
+      },
+      {
+        "area": "PR06 factor integrity and parity",
+        "files": ["backend/tests/pr06-factor-integrity.test.js", "backend/tests/pr06-factor-integrity-mongoose.test.js", "frontend/tests/pr06-factor-labels.test.cjs", "python-services/tests/test_pr06_factor_parity.py"]
+      },
+      {
+        "area": "PR07 production hardening",
+        "files": ["backend/tests/pr07-production-hardening.test.js", "python-services/tests/test_pr07_hardening.py"]
+      },
+      {
+        "area": "Database architecture and persistence",
+        "files": ["backend/tests/db-architecture.test.js", "backend/tests/r45-r48-persistence.test.js"]
+      },
+      {
+        "area": "Report and activity reliability recovery",
+        "files": ["backend/tests/reliability-recovery.test.js", "backend/tests/reliability-recovery-mongoose.test.js", "backend/tests/support/reliabilityRecovery.js"]
+      },
+      {
+        "area": "Factor replacement recovery, Python error redaction and readiness",
+        "files": ["backend/tests/factor-replacement-recovery.test.js", "backend/tests/factor-replacement-recovery-mongoose.test.js", "backend/tests/support/factorReplacementRecovery.js", "backend/tests/python-logging-readiness.test.js"]
+      },
+      {
+        "area": "Additional remediation coverage",
+        "files": ["backend/tests/phase21-remediation-verification.test.js", "backend/tests/phase21-remediation-mongoose.test.js", "backend/tests/r06-duplicate-override.test.js", "backend/tests/r07-recommendation-retrieval.test.js", "backend/tests/r08-calendar-period.test.js", "backend/tests/r08-calendar-period-mongoose.test.js", "backend/tests/r09-invoice-uniqueness.test.js", "backend/tests/r09-invoice-uniqueness-mongoose.test.js", "backend/tests/r11-confirmation-atomicity.test.js", "backend/tests/r11-confirmation-atomicity-mongoose.test.js", "backend/tests/r12-linked-deletion.test.js", "backend/tests/r12-linked-deletion-mongoose.test.js", "backend/tests/r13-registration-atomicity.test.js", "backend/tests/r13-registration-atomicity-mongoose.test.js", "backend/tests/r35-factor-units.test.js", "python-services/tests/test_r08_calendar_period.py", "python-services/tests/test_r35_invoice_mass.py", "python-services/tests/test_remaining_remediation.py"]
+      }
+    ],
+    "coverageNote": "No standalone PR02-named suite was found in the repository. Consult the individual case evidence for earlier acceptance. Browser end-to-end tests require a separate Playwright run; npm run verify covers backend tests, Python tests and the frontend build.",
+    "latestVerification": {
+      "npmRunVerify": {
+        "backend": "294 passed, 0 failed, 0 skipped",
+        "python": "116 passed, 1 warning",
+        "frontend": "Vite production build passed"
+      },
+      "frontendNodeTests": "24 passed, 0 failed, 0 skipped",
+      "focusedRecoveryLoggingReadiness": "13 passed, 0 failed, 0 skipped; includes private MongoDB and local-model factor recovery",
+      "limitations": "No live Atlas or deployment validation. Playwright was not run in this verification."
+    }
+  },
+  "updatedAt": "2026-12-27T15:35:00.000Z",
+  "summary": {
+    "totalCases": 48,
+    "acceptedCount": 48,
+    "acceptanceRatePct": 100,
+    "testRuns": {
+      "backend": "258 passed, 0 failed, 0 skipped (17 suites)",
+      "python": "116 passed, 0 failed",
+      "frontend": "24 passed, 0 failed + vite build passed",
+      "playwright": "8 passed, 0 failed",
+      "totalAutomatedTests": 406
+    }
+  }
+}

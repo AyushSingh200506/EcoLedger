@@ -10,8 +10,10 @@ async function logAudit({ organizationId, userId, action, entityType, entityId =
       entityId,
       details,
     });
+    return true;
   } catch (err) {
     console.error('[AuditLog] Failed to write audit entry:', err.message);
+    return false;
   }
 }
 
