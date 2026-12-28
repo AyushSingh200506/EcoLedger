@@ -6,7 +6,8 @@ const app = require('./app');
 const { connectDB, disconnectDB } = require('./config/db');
 const { isDemoModeEnabled, isProduction, validateRuntimeConfig, validateSecrets } = require('./config/secrets');
 const { checkPythonHealth, safePythonEndpoint } = require('./services/pythonClient');
-const { verifyFactorDeployment, assertFactorDeploymentState } = require('./services/businessInitialization');
+const { verifyFactorDeployment, assertFactorDeploymentState,
+  safeFactorVerificationError } = require('./services/businessInitialization');
 const mongoose = require('mongoose');
 
 let server = null;
@@ -47,7 +48,8 @@ async function start() {
   const database = await connectDB();
   if (database.mode === 'external') {
     try { await verifyFactorDeployment(mongoose.connection.db); }
-    catch {
+    catch (error) {
+      console.error('[Factor deployment verification]', JSON.stringify(safeFactorVerificationError(error)));
       await disconnectDB();
       throw new Error('[Startup Error] A verified factor deployment is required.');
     }
