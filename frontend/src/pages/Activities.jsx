@@ -24,22 +24,22 @@ const ACTIVITY_PRESETS = {
     subTypes: [
       { value: 'diesel', label: 'Diesel (DG Set)', units: ['litre'] },
       { value: 'petrol', label: 'Petrol (Vehicles)', units: ['litre'] },
-      { value: 'lpg', label: 'LPG (Furnace / Heating)', units: ['kg', 'tonne'] },
+      { value: 'lpg', label: 'LPG (Furnace / Heating)', units: ['kg', 'g', 'tonne'] },
       { value: 'natural_gas', label: 'Natural Gas (Boiler)', units: ['m3'] },
     ],
-    units: ['litre', 'kg', 'tonne', 'm3'],
+    units: ['litre', 'kg', 'g', 'tonne', 'm3'],
   },
   purchased_material: {
     label: 'Purchased Raw Materials (Scope 3)',
     subTypes: [
-      { value: 'steel', label: 'Virgin Steel', units: ['kg', 'tonne'] },
-      { value: 'recycled_steel', label: 'Recycled Steel (EAF)', units: ['kg', 'tonne'] },
-      { value: 'plastic', label: 'Industrial Plastic (PP/HDPE)', units: ['kg', 'tonne'] },
-      { value: 'packaging', label: 'Cardboard & Packaging', units: ['kg', 'tonne'] },
-      { value: 'aluminum', label: 'Primary Aluminum', units: ['kg', 'tonne'] },
-      { value: 'copper', label: 'Copper', units: ['kg', 'tonne'] },
+      { value: 'steel', label: 'Steel (Global Avg)', units: ['kg', 'g', 'tonne'] },
+      { value: 'recycled_steel', label: 'Recycled Steel (EAF)', units: ['kg', 'g', 'tonne'] },
+      { value: 'plastic', label: 'Industrial Plastic (PP/HDPE)', units: ['kg', 'g', 'tonne'] },
+      { value: 'packaging', label: 'Cardboard & Packaging', units: ['kg', 'g', 'tonne'] },
+      { value: 'aluminum', label: 'Aluminum (Blended Avg)', units: ['kg', 'g', 'tonne'] },
+      { value: 'copper', label: 'Copper', units: ['kg', 'g', 'tonne'] },
     ],
-    units: ['kg', 'tonne'],
+    units: ['kg', 'g', 'tonne'],
   },
 };
 
@@ -206,17 +206,27 @@ export default function Activities() {
     if (!uploadedDoc || !verifyForm) return;
     setBanner(null);
     try {
-      await api.patch(`/documents/${uploadedDoc._id}/confirm`, {
+        const { data } = await api.patch(`/documents/${uploadedDoc._id}/confirm`, {
         ...verifyForm,
         fuelType: verifyForm.activityType === 'fuel' ? verifyForm.subType : null,
         materialType: verifyForm.activityType === 'purchased_material' ? verifyForm.subType : null,
         quantity: Number(verifyForm.quantity),
         amount: Number(verifyForm.amount) || 0,
       });
-      setBanner({
-        type: 'success',
-        text: 'Verified invoice saved to activity ledger and carbon emissions recalculated!',
-      });
+        const excluded = data?.summary?.excludedRecords?.find(
+          (record) => String(record.activityId) === String(data?.activity?._id)
+        );
+        let calculation = data?.calculation;
+        if (!calculation && !excluded && data?.activity?._id) {
+          try {
+            const result = await api.get(`/activities/${data.activity._id}`);
+            calculation = result.data?.calculation;
+          } catch { /* The evidence was saved even if status retrieval is unavailable. */ }
+        }
+        const calculated = !excluded && calculation?.status === 'calculated';
+        setBanner(calculated
+          ? { type: 'success', text: 'Verified invoice saved to the activity ledger.' }
+          : { type: 'warning', text: 'Invoice saved. Calculation pending or not counted; review the ledger status.' });
       const targetPeriod = verifyForm.reportingPeriodKey;
       setUploadedDoc(null);
       setVerifyForm(null);
@@ -308,7 +318,7 @@ export default function Activities() {
 
       {/* Dual Entry Card */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="border-b border-slate-200 flex">
+        <div className="border-b border-slate-200 flex flex-col sm:flex-row">
           <button
             onClick={() => setTab('manual')}
             className={`px-5 py-3 text-sm font-medium flex items-center gap-2 border-b-2 transition ${
@@ -331,7 +341,7 @@ export default function Activities() {
           </button>
         </div>
 
-        <div className="p-5">
+        <div className="p-3 sm:p-5">
           {tab === 'manual' ? (
             <form onSubmit={handleManualSubmit} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
@@ -446,7 +456,7 @@ export default function Activities() {
             </form>
           ) : (
             <div className="space-y-5">
-              <form onSubmit={handleUploadAndExtract} className="flex flex-col sm:flex-row gap-4 items-start sm:items-end">
+              <form onSubmit={handleUploadAndExtract} className="flex flex-col sm:flex-row gap-4 items-stretch sm:items-end">
                 <div className="flex-1 w-full">
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     Select Electricity Bill, Fuel Invoice, or Raw Material Invoice (PDF / PNG / JPG / CSV)
@@ -483,7 +493,7 @@ export default function Activities() {
                         </h3>
                         <p className="text-xs text-slate-600">
                           Engine: {uploadedDoc.extractionEngine} · Method: {uploadedDoc.extractedData?.extractionMethod} · Confidence:{' '}
-                          <strong>{Math.round((uploadedDoc.extractedData?.confidence || 0.7) * 100)}%</strong>
+                            <strong>{Math.round((uploadedDoc.extractedData?.confidence ?? 0.7) * 100)}%</strong>
                         </p>
                       </div>
                     </div>
@@ -500,7 +510,7 @@ export default function Activities() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1">Activity Type</label>
                       <select
@@ -606,6 +616,16 @@ export default function Activities() {
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                       />
                     </div>
+                    {['supplierName', 'invoiceNumber'].map((field) => (
+                      <div key={field}>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          {field === 'supplierName' ? 'Supplier / Utility Name' : 'Invoice Number'}
+                        </label>
+                        <input value={verifyForm[field] ?? ''}
+                          onChange={(e) => setVerifyForm((v) => ({ ...v, [field]: e.target.value }))}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white" />
+                      </div>
+                    ))}
                   </div>
 
                   {uploadedDoc.isDuplicate && (
@@ -619,7 +639,7 @@ export default function Activities() {
                     </label>
                   )}
 
-                  <div className="flex justify-end gap-3">
+                  <div className="flex flex-wrap justify-end gap-3">
                     <button
                       type="button"
                       onClick={handleRejectExtracted}
@@ -670,7 +690,7 @@ export default function Activities() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full min-w-[680px] text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">
               <tr>
                 <th className="px-4 py-3">Activity</th>

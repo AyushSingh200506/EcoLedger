@@ -1,9 +1,10 @@
 const mongoose = require('mongoose');
 const { createModel } = require('../config/createModel');
+const { PERIOD_REGEX } = require('../utils/validation');
 
 const monthlyProductionSchema = new mongoose.Schema(
   {
-    period: { type: String, required: true }, // YYYY-MM
+    period: { type: String, required: true, trim: true, match: PERIOD_REGEX }, // YYYY-MM
     unitsProduced: { type: Number, required: true, min: 0 },
   },
   { _id: false }
@@ -38,4 +39,13 @@ module.exports = createModel('Organization', organizationSchema, (doc) => {
   if (!doc.address) doc.address = { city: '', state: '', country: 'India' };
   if (!doc.production) doc.production = { productName: 'Metal Components', unit: 'pieces', monthlyCapacity: 5000 };
   if (!Array.isArray(doc.monthlyProduction)) doc.monthlyProduction = [];
+  for (const entry of doc.monthlyProduction) {
+    if (!entry || typeof entry.period !== 'string' || !PERIOD_REGEX.test(entry.period.trim())) {
+      const err = new Error('monthlyProduction period must be in YYYY-MM format (month 01-12)');
+      err.name = 'ValidationError';
+      err.status = 400;
+      throw err;
+    }
+    entry.period = entry.period.trim();
+  }
 });

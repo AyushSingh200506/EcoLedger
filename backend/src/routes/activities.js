@@ -1,18 +1,43 @@
 const express = require('express');
 
 const Activity = require('../models/Activity');
+const Document = require('../models/Document');
 const Calculation = require('../models/Calculation');
 const EmissionFactor = require('../models/EmissionFactor');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
-const { runCalculations } = require('../services/calculationService');
-const { coerceFilterString, parsePeriodParam } = require('../utils/validation');
+const { runCalculations, convertActivityQuantity } = require('../services/calculationService');
+const {
+  coerceFilterString,
+  normalizeInvoiceNumber,
+  parsePeriodParam,
+  parseObjectIdParam,
+  requireObjectBody,
+  parseOptionalString,
+  parseNonNegativeNumber,
+  parseOptionalBoolean,
+} = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
 
+function recoveryRequired(res, activityId, operation) {
+  return res.status(503).json({
+    error: 'Activity processing could not be safely completed. Review the activity before retrying.',
+    recoveryRequired: true,
+    activityId: String(activityId),
+    operation,
+  });
+}
+
+function sameCalculationSnapshot(before, after) {
+  return JSON.stringify(before || null) === JSON.stringify(after || null);
+}
+
 router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
+    const body = requireObjectBody(req);
+    const allowDuplicate = parseOptionalBoolean(body.allowDuplicate, 'allowDuplicate', false);
     const {
       activityType,
       category,
@@ -26,23 +51,60 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       reportingPeriodKey,
       costAmount,
       notes,
-    } = req.body;
+    } = body;
 
-    if (quantity === undefined || quantity === null || quantity === '' || !Number.isFinite(Number(quantity)) || Number(quantity) < 0) {
-      return res.status(400).json({ error: 'Quantity must be a non-negative number' });
+    if (typeof activityType !== 'string' || !activityType.trim()) {
+      return res.status(400).json({ error: 'activityType is required and must be a string' });
     }
+    if (typeof unit !== 'string' || !unit.trim()) {
+      return res.status(400).json({ error: 'unit is required and must be a string' });
+    }
+    parseOptionalString(category, 'category', { allowNull: true });
+    parseOptionalString(subType, 'subType', { allowNull: true });
+    parseOptionalString(fuelType, 'fuelType', { allowNull: true });
+    parseOptionalString(materialType, 'materialType', { allowNull: true });
+    parseOptionalString(supplierName, 'supplierName', { allowNull: true });
+    parseOptionalString(invoiceNumber, 'invoiceNumber', { allowNull: true });
+    parseOptionalString(notes, 'notes', { allowNull: true });
+
+    const numericQuantity = parseNonNegativeNumber(quantity, 'Quantity', {
+      required: true,
+      allowEmpty: false,
+      message: 'Quantity must be a non-negative number',
+    });
     const validPeriod = parsePeriodParam(reportingPeriodKey, {
       required: true,
       fieldName: 'reportingPeriodKey',
     });
 
+    const numericCost = parseNonNegativeNumber(costAmount, 'Cost amount', {
+      required: false,
+      allowEmpty: true,
+      message: 'Cost amount cannot be negative',
+    });
+
+    const resolvedSub = String(
+      subType || fuelType || materialType || (activityType === 'electricity' ? 'grid' : '')
+    ).trim().toLowerCase();
+    if (resolvedSub && unit) {
+      const factor = await EmissionFactor.findOne({ activityType, subType: resolvedSub, status: 'active' })
+        .sort({ version: -1 })
+        .select('expectedActivityUnit')
+        .lean();
+      if (factor?.expectedActivityUnit && convertActivityQuantity(1, unit, factor.expectedActivityUnit) === null) {
+        return res.status(400).json({ error: 'Incompatible unit for this activity subtype.' });
+      }
+    }
+
     const trimmedInvNo = typeof invoiceNumber === 'string' ? invoiceNumber.trim() : '';
-    if (trimmedInvNo && !req.body.allowDuplicate) {
+    const normalizedInvNo = normalizeInvoiceNumber(trimmedInvNo);
+    if (normalizedInvNo && !allowDuplicate) {
       const existingInv = await Activity.findOne({
         organizationId: req.organizationId,
         reportingPeriodKey: validPeriod,
         activityType,
-        invoiceNumber: trimmedInvNo,
+        normalizedInvoiceNumber: normalizedInvNo,
+        allowDuplicate: false,
       }).lean();
       if (existingInv) {
         return res.status(409).json({
@@ -51,41 +113,65 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       }
     }
 
-    const activity = await Activity.create({
-      organizationId: req.organizationId,
-      activityType,
-      category:
-        category ||
-        (activityType === 'electricity'
-          ? 'purchased_electricity'
-          : activityType === 'fuel'
-          ? 'stationary_combustion'
-          : 'purchased_goods'),
-      subType,
-      fuelType,
-      materialType,
-      supplierName,
-      invoiceNumber: trimmedInvNo || null,
-      quantity: Number(quantity),
-      unit,
-      reportingPeriodKey: validPeriod,
-      cost: { amount: Number(costAmount) || 0, currency: 'INR' },
-      sourceType: 'manual',
-      verificationStatus: 'verified',
-      notes: notes || '',
-      createdBy: req.user._id,
-    });
+    const resolvedFuelCategory =
+      String(fuelType || subType || '').trim().toLowerCase() === 'petrol'
+        ? 'mobile_combustion'
+        : 'stationary_combustion';
 
-    const summary = await runCalculations({
-      organizationId: req.organizationId,
-      period: validPeriod,
-      recalculate: false,
-      markPendingOnOutage: true,
-    });
+    let activity;
+    try {
+      activity = await Activity.create({
+        organizationId: req.organizationId,
+        activityType,
+        category:
+          category ||
+          (activityType === 'electricity'
+            ? 'purchased_electricity'
+            : activityType === 'fuel'
+            ? resolvedFuelCategory
+            : 'purchased_goods'),
+        subType,
+        fuelType,
+        materialType,
+        supplierName,
+        invoiceNumber: trimmedInvNo || null,
+        normalizedInvoiceNumber: normalizedInvNo,
+        allowDuplicate,
+        quantity: numericQuantity,
+        unit: unit.trim(),
+        reportingPeriodKey: validPeriod,
+        cost: { amount: numericCost ?? 0, currency: 'INR' },
+        sourceType: 'manual',
+        verificationStatus: 'verified',
+        notes: notes || '',
+        createdBy: req.user._id,
+      });
+    } catch (createErr) {
+      if (createErr?.code === 11000) {
+        return res.status(409).json({
+          error: `Duplicate invoice number '${trimmedInvNo}' already exists for ${activityType} in ${validPeriod}.`,
+        });
+      }
+      throw createErr;
+    }
+
+    let summary;
+    try {
+      summary = await runCalculations({
+        organizationId: req.organizationId,
+        period: validPeriod,
+        recalculate: false,
+        markPendingOnOutage: true,
+      });
+    } catch (calcErr) {
+      // A negative read cannot rule out an in-flight calculation write.
+      // Retain the owning activity so a late write cannot become an orphan.
+      return recoveryRequired(res, activity._id, 'create');
+    }
 
     const calc = await Calculation.findOne({ organizationId: req.organizationId, activityId: activity._id }).lean();
 
-    await logAudit({
+    const auditPersisted = await logAudit({
       organizationId: req.organizationId,
       userId: req.user._id,
       action: 'ACTIVITY_CREATED',
@@ -93,11 +179,13 @@ router.post('/', requireRole('owner', 'manager'), async (req, res, next) => {
       entityId: activity._id,
     });
 
-    res.status(201).json({ activity, calculation: calc, summary });
+    res.status(201).json({
+      activity,
+      calculation: calc,
+      summary,
+      ...(auditPersisted ? {} : { auditPending: true, warning: 'Activity created, but audit log persistence failed.' }),
+    });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
@@ -107,7 +195,7 @@ function enrichCalculationFactor(calc, factorById) {
   const ef = calc.emissionFactor;
   const f = ef.factorId ? factorById.get(String(ef.factorId)) : null;
   const efStatus =
-    ef.verificationStatus || ef.sourceStatus || f?.verificationStatus || f?.sourceStatus || 'verified';
+    ef.verificationStatus || ef.sourceStatus || f?.verificationStatus || f?.sourceStatus || 'TODO_VERIFY';
   return {
     ...calc,
     emissionFactor: {
@@ -118,7 +206,7 @@ function enrichCalculationFactor(calc, factorById) {
       sourceReference: ef.sourceReference || f?.source?.reference || null,
       sourceStatus: efStatus,
       verificationStatus: efStatus,
-      unverified: efStatus === 'TODO_VERIFY' || calc.dataQuality === 'estimated',
+      unverified: String(efStatus).toLowerCase() !== 'verified',
     },
   };
 }
@@ -133,7 +221,10 @@ router.get('/', async (req, res, next) => {
     ]);
     const scope = coerceFilterString(req.query.scope, 'scope', ['1', '2', '3']);
 
-    const query = { organizationId: req.organizationId };
+    const query = {
+      organizationId: req.organizationId,
+      verificationStatus: { $ne: 'pending' },
+    };
     if (period) query.reportingPeriodKey = String(period);
     if (activityType) query.activityType = String(activityType);
 
@@ -170,16 +261,18 @@ router.get('/', async (req, res, next) => {
 
     res.json(enriched);
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
 
 router.get('/:id', async (req, res, next) => {
   try {
-    const activity = await Activity.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const activityId = parseObjectIdParam(req.params.id, 'activityId');
+    const activity = await Activity.findOne({
+      _id: activityId,
+      organizationId: req.organizationId,
+      verificationStatus: { $ne: 'pending' },
+    }).lean();
     if (!activity) return res.status(404).json({ error: 'Activity not found' });
     const rawCalc = await Calculation.findOne({
       organizationId: req.organizationId,
@@ -193,50 +286,175 @@ router.get('/:id', async (req, res, next) => {
     const calculation = enrichCalculationFactor(rawCalc, factorById);
     res.json({ ...activity, calculation });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
 
 router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const activity = await Activity.findOne({ _id: req.params.id, organizationId: req.organizationId });
+    const activityId = parseObjectIdParam(req.params.id, 'activityId');
+    const body = requireObjectBody(req);
+    const activity = await Activity.findOne({ _id: activityId, organizationId: req.organizationId });
     if (!activity) return res.status(404).json({ error: 'Activity not found' });
 
-    const { quantity, unit, costAmount, supplierName, notes, reportingPeriodKey } = req.body;
+    if (activity.verificationStatus === 'pending') {
+      return res.status(409).json({ error: 'Activity is reserved for document confirmation and cannot be updated' });
+    }
+
+    if (Object.hasOwn(body, 'allowDuplicate')) {
+      parseOptionalBoolean(body.allowDuplicate, 'allowDuplicate');
+    }
+    const {
+      quantity,
+      unit,
+      costAmount,
+      supplierName,
+      notes,
+      reportingPeriodKey,
+      invoiceNumber,
+      allowDuplicate,
+    } = body;
+    if (Object.hasOwn(body, 'quantity')) {
+      parseNonNegativeNumber(quantity, 'Quantity', {
+        required: true,
+        allowEmpty: false,
+        message: 'Quantity cannot be negative',
+      });
+    }
+    if (costAmount !== undefined && costAmount !== null && costAmount !== '') {
+      parseNonNegativeNumber(costAmount, 'Cost amount', {
+        required: true,
+        allowEmpty: false,
+        message: 'Cost amount cannot be negative',
+      });
+    }
+    if (Object.hasOwn(body, 'unit')) {
+      if (typeof unit !== 'string' || !unit.trim()) {
+        return res.status(400).json({ error: 'unit must be a non-empty string' });
+      }
+    }
+    parseOptionalString(supplierName, 'supplierName', { allowNull: true });
+    parseOptionalString(notes, 'notes', { allowNull: true });
+    parseOptionalString(invoiceNumber, 'invoiceNumber', { allowNull: true });
+    if (unit) {
+      const sub = String(activity.subType || activity.fuelType || activity.materialType || (activity.activityType === 'electricity' ? 'grid' : '')).trim().toLowerCase();
+      if (sub) {
+        const factor = await EmissionFactor.findOne({ activityType: activity.activityType, subType: sub, status: 'active' })
+          .sort({ version: -1 })
+          .select('expectedActivityUnit')
+          .lean();
+        if (factor?.expectedActivityUnit && convertActivityQuantity(1, unit, factor.expectedActivityUnit) === null) {
+          return res.status(400).json({ error: 'Incompatible unit for this activity subtype.' });
+        }
+      }
+    }
+
+    const nextPeriod =
+      reportingPeriodKey !== undefined
+        ? parsePeriodParam(reportingPeriodKey, {
+            required: true,
+            fieldName: 'reportingPeriodKey',
+          })
+        : activity.reportingPeriodKey;
+    const nextInvoiceNumber =
+      invoiceNumber !== undefined
+        ? typeof invoiceNumber === 'string'
+          ? invoiceNumber.trim() || null
+          : null
+        : activity.invoiceNumber;
+    const nextNormalizedInv = normalizeInvoiceNumber(nextInvoiceNumber);
+    const nextAllowDuplicate =
+      allowDuplicate !== undefined ? allowDuplicate === true : activity.allowDuplicate === true;
+
+    if (nextNormalizedInv && !nextAllowDuplicate) {
+      const colliding = await Activity.findOne({
+        _id: { $ne: activity._id },
+        organizationId: req.organizationId,
+        reportingPeriodKey: nextPeriod,
+        activityType: activity.activityType,
+        normalizedInvoiceNumber: nextNormalizedInv,
+        allowDuplicate: false,
+      }).lean();
+      if (colliding) {
+        return res.status(409).json({
+          error: `Duplicate invoice number '${nextInvoiceNumber}' already exists for ${activity.activityType} in ${nextPeriod}.`,
+        });
+      }
+    }
+
+    const previousCalculation = await Calculation.findOne({ organizationId: req.organizationId, activityId: activity._id }).lean();
+    const prevSnapshot = {
+      quantity: activity.quantity,
+      unit: activity.unit,
+      cost: { amount: Number(activity.cost?.amount ?? 0), currency: activity.cost?.currency || 'INR' },
+      supplierName: activity.supplierName ?? null,
+      notes: activity.notes ?? '',
+      reportingPeriodKey: activity.reportingPeriodKey,
+      invoiceNumber: activity.invoiceNumber ?? null,
+      normalizedInvoiceNumber: activity.normalizedInvoiceNumber ?? null,
+      allowDuplicate: activity.allowDuplicate === true,
+    };
+
     if (quantity !== undefined) {
-      if (Number(quantity) < 0) return res.status(400).json({ error: 'Quantity cannot be negative' });
       activity.quantity = Number(quantity);
     }
     if (unit) activity.unit = unit;
     if (costAmount !== undefined) activity.cost.amount = Number(costAmount);
     if (supplierName !== undefined) activity.supplierName = supplierName;
     if (notes !== undefined) activity.notes = notes;
-    if (reportingPeriodKey !== undefined) {
-      activity.reportingPeriodKey = parsePeriodParam(reportingPeriodKey, {
-        required: true,
-        fieldName: 'reportingPeriodKey',
-      });
+    activity.reportingPeriodKey = nextPeriod;
+    activity.invoiceNumber = nextInvoiceNumber;
+    activity.normalizedInvoiceNumber = nextNormalizedInv;
+    activity.allowDuplicate = nextAllowDuplicate;
+
+    try {
+      await activity.save();
+    } catch (saveErr) {
+      if (saveErr?.code === 11000) {
+        return res.status(409).json({
+          error: `Duplicate invoice number '${nextInvoiceNumber}' already exists for ${activity.activityType} in ${nextPeriod}.`,
+        });
+      }
+      throw saveErr;
     }
 
-    await activity.save();
-
-    // Force recalculation for updated activity
-    await Calculation.deleteOne({ organizationId: req.organizationId, activityId: activity._id });
-    const summary = await runCalculations({
-      organizationId: req.organizationId,
-      period: activity.reportingPeriodKey,
-      recalculate: false,
-      markPendingOnOutage: true,
-    });
+    let summary;
+    try {
+      summary = await runCalculations({
+        organizationId: req.organizationId,
+        period: activity.reportingPeriodKey,
+        activityIds: [activity._id],
+        recalculate: true,
+        markPendingOnOutage: true,
+      });
+    } catch (calcErr) {
+      try {
+        const currentCalculation = await Calculation.findOne({ organizationId: req.organizationId, activityId: activity._id }).lean();
+        // A changed calculation may already have committed. Do not restore
+        // old activity values over a potentially newer calculation.
+        if (!sameCalculationSnapshot(previousCalculation, currentCalculation)) {
+          return recoveryRequired(res, activity._id, 'update');
+        }
+        const restored = await Activity.findOneAndUpdate(
+          { _id: activity._id, organizationId: req.organizationId,
+            quantity: activity.quantity, unit: activity.unit, reportingPeriodKey: activity.reportingPeriodKey,
+            normalizedInvoiceNumber: activity.normalizedInvoiceNumber ?? null,
+            allowDuplicate: activity.allowDuplicate === true },
+          { $set: prevSnapshot },
+          { new: true }
+        );
+        if (!restored) return recoveryRequired(res, activity._id, 'update');
+      } catch {
+        return recoveryRequired(res, activity._id, 'update');
+      }
+      throw calcErr;
+    }
     const calculation = await Calculation.findOne({
       organizationId: req.organizationId,
       activityId: activity._id,
     }).lean();
 
-    await logAudit({
+    const auditPersisted = await logAudit({
       organizationId: req.organizationId,
       userId: req.user._id,
       action: 'ACTIVITY_UPDATED',
@@ -244,22 +462,54 @@ router.put('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
       entityId: activity._id,
     });
 
-    res.json({ activity, calculation, summary });
+    res.json({
+      activity,
+      calculation,
+      summary,
+      ...(auditPersisted ? {} : { auditPending: true, warning: 'Activity updated, but audit log persistence failed.' }),
+    });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });
 
 router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
+    const activityId = parseObjectIdParam(req.params.id, 'activityId');
+    const scope = { _id: activityId, organizationId: req.organizationId };
+    const existing = await Activity.findOne(scope);
+    if (!existing) return res.status(404).json({ error: 'Activity not found' });
+
+    const isLinkedActivity = (act, linkedDoc) =>
+      Boolean(linkedDoc) || Boolean(act?.documentId) || act?.sourceType === 'document';
+
+    // A pending or verified document can link to this activity via linkedActivityId, documentId, or sourceType.
+    const linked = await Document.findOne({ organizationId: req.organizationId, linkedActivityId: existing._id })
+      .select('_id')
+      .lean();
+    if (isLinkedActivity(existing, linked)) {
+      return res.status(409).json({ error: 'Activity is linked to a document and cannot be deleted' });
+    }
+
     const activity = await Activity.findOneAndDelete({
-      _id: req.params.id,
-      organizationId: req.organizationId,
+      ...scope,
+      documentId: null,
+      sourceType: { $ne: 'document' },
     });
-    if (!activity) return res.status(404).json({ error: 'Activity not found' });
+    if (!activity) {
+      const current = await Activity.findOne(scope).select('documentId sourceType').lean();
+      if (!current) return res.status(404).json({ error: 'Activity not found' });
+      const concurrentDoc = await Document.findOne({
+        organizationId: req.organizationId,
+        linkedActivityId: existing._id,
+      })
+        .select('_id')
+        .lean();
+      if (isLinkedActivity(current, concurrentDoc)) {
+        return res.status(409).json({ error: 'Activity is linked to a document and cannot be deleted' });
+      }
+      return res.status(409).json({ error: 'Activity state changed and cannot be deleted' });
+    }
 
     await Calculation.deleteOne({ organizationId: req.organizationId, activityId: activity._id });
     await logAudit({
@@ -272,9 +522,6 @@ router.delete('/:id', requireRole('owner', 'manager'), async (req, res, next) =>
 
     res.json({ message: 'Activity deleted' });
   } catch (err) {
-    if (err.status === 400 || err.name === 'ValidationError' || err.message.includes('required')) {
-      return res.status(400).json({ error: err.message });
-    }
     next(err);
   }
 });

@@ -1,3 +1,4 @@
+const { preparePrivateMongo } = require('./support/preparePrivateMongo');
 const { execFileSync } = require('node:child_process');
 const fs = require('fs');
 const path = require('path');
@@ -23,6 +24,7 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
   let EmissionFactor;
   let Organization;
   let PassportLink;
+  let Report;
   let User;
 
   const uploadsToClean = [];
@@ -70,8 +72,10 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
     EmissionFactor = require('../src/models/EmissionFactor');
     Organization = require('../src/models/Organization');
     PassportLink = require('../src/models/PassportLink');
+    Report = require('../src/models/Report');
     User = require('../src/models/User');
 
+    if (mongod) await preparePrivateMongo(process.env.MONGODB_URI);
     await connectDB();
     mongoReady = true;
   });
@@ -245,7 +249,7 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
       .send({ periodProduction: { period: '2026-11', unitsProduced: 1000 } });
     assert.equal(orgUpd.status, 200);
 
-    // Create, update, invalid-ID 404 (not CastError 500), and delete activities
+    // Create, update, malformed-ID 400 / nonexistent valid-ID 404 (not CastError 500), and delete activities
     const actCreate = await request(app)
       .post('/api/v1/activities')
       .set('Authorization', `Bearer ${token}`)
@@ -261,7 +265,12 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
     const badIdRes = await request(app)
       .get('/api/v1/activities/not-a-valid-objectid')
       .set('Authorization', `Bearer ${token}`);
-    assert.equal(badIdRes.status, 404);
+    assert.equal(badIdRes.status, 400);
+
+    const missingValidIdRes = await request(app)
+      .get('/api/v1/activities/507f1f77bcf86cd799439011')
+      .set('Authorization', `Bearer ${token}`);
+    assert.equal(missingValidIdRes.status, 404);
 
     // Run local fallback calculation for 2026-11 and check summary & intensity
     const { recalculatePeriod } = require('../src/services/calculationService');
@@ -297,7 +306,10 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-11' });
     assert.equal(repRes.status, 201);
-    reportsToClean.push(repRes.body.filePath);
+    assert.equal(repRes.body.filePath, undefined);
+    const repRecord = await Report.findById(repRes.body._id).lean();
+    assert.ok(repRecord?.filePath);
+    reportsToClean.push(repRecord.filePath);
 
     const shareRes = await request(app)
       .post(`/api/v1/reports/${repRes.body._id}/share`)
@@ -320,25 +332,24 @@ describe('EcoLedger MongoDB (Mongoose) Integration Tests', () => {
     assert.equal(afterDelSum.body.total, 0);
   });
 
-  it('dbCheck script connects with MONGODB_URI, prints user and org counts, and prints no secrets', (t) => {
+  it('dbCheck refuses writer-only configuration without exposing the URI', (t) => {
     if (!mongoReady) {
       t.skip(skipReason);
       return;
     }
 
-    const out = execFileSync(process.execPath, ['scripts/dbCheck.js'], {
+    assert.throws(() => execFileSync(process.execPath, ['scripts/dbCheck.js'], {
       cwd: backendDir,
       env: {
         ...process.env,
         NODE_ENV: 'development',
         USE_IN_MEMORY_DB: 'false',
         MONGODB_URI: process.env.MONGODB_URI,
+        MONGODB_DIAGNOSTICS_URI: '',
+        MONGODB_DIAGNOSTICS_DB: '',
       },
       encoding: 'utf-8',
-    });
-
-    assert.match(out, /\[DB\] Connected to MongoDB/);
-    assert.match(out, /\[DB Check\] Users: \d+, Organizations: \d+/);
-    assert.ok(!out.includes(process.env.MONGODB_URI));
+    }), error => error.status === 1 && String(error.stderr).includes('CONFIG_REQUIRED') &&
+      !String(error.stderr).includes(process.env.MONGODB_URI));
   });
 });

@@ -25,7 +25,7 @@ export default function CompanyProfile() {
         state: organization.address?.state || '',
         productName: organization.production?.productName || '',
         productUnit: organization.production?.unit || 'pieces',
-        monthlyCapacity: organization.production?.monthlyCapacity || 5000,
+        monthlyCapacity: organization.production?.monthlyCapacity ?? 5000,
         electricityProvider: organization.electricityProvider || '',
       });
     }

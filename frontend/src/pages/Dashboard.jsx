@@ -27,7 +27,7 @@ import {
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ScopeBadge } from '../components/ScopeBadge';
-import { getPlainFactorName } from '../utils/factorLabels';
+import { geographicProxyLabel, getPlainFactorName } from '../utils/factorLabels';
 
 const SCOPE_COLORS = ['#f59e0b', '#3b82f6', '#10b981'];
 
@@ -39,25 +39,32 @@ export default function Dashboard() {
   const [recommendations, setRecommendations] = useState([]);
   const [showUnverifiedDetails, setShowUnverifiedDetails] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setShowUnverifiedDetails(false);
-    Promise.all([
-      api.get(`/calculations/summary?period=${selectedPeriod}`),
-      api.get('/calculations/trends'),
-      api.get(`/recommendations?period=${selectedPeriod}`),
-      api.get(`/activities?period=${selectedPeriod}`),
-    ])
-      .then(([sumRes, trRes, recRes, actRes]) => {
-        if (!active) return;
-        setSummary(sumRes.data);
-        setTrends(trRes.data);
-        setRecommendations(recRes.data);
-        setPeriodActivities(Array.isArray(actRes.data) ? actRes.data : []);
-      })
-      .finally(() => active && setLoading(false));
+    setSummary(null);
+    setTrends([]);
+    setRecommendations([]);
+    setPeriodActivities([]);
+    setLoadError('');
+    const requests = [
+      [`/calculations/summary?period=${selectedPeriod}`, setSummary, 'Inventory'],
+      ['/calculations/trends', setTrends, 'Trends'],
+      [`/recommendations?period=${selectedPeriod}`, setRecommendations, 'Recommendations'],
+      [`/activities?period=${selectedPeriod}`, setPeriodActivities, 'Activity details'],
+    ];
+    for (const [url, apply, label] of requests) {
+      api.get(url).then(({ data }) => {
+        if (active) apply(data);
+      }).catch(() => {
+        if (active) setLoadError(previous => `${previous} ${label} unavailable.`.trim());
+      }).finally(() => {
+        if (active && label === 'Inventory') setLoading(false);
+      });
+    }
     return () => {
       active = false;
     };
@@ -66,6 +73,8 @@ export default function Dashboard() {
   if (loading) {
     return <div className="py-16 text-center text-slate-500 text-sm">Loading carbon inventory...</div>;
   }
+
+  if (!summary) return <div role="alert">Inventory unavailable. Reload to retry.</div>;
 
   const scopeData = [
     { name: 'Scope 1 (Direct Fuel)', value: summary?.scope1 || 0 },
@@ -87,8 +96,7 @@ export default function Dashboard() {
     (a) =>
       a.calculation?.emissionFactor?.unverified ||
       a.calculation?.emissionFactor?.verificationStatus === 'TODO_VERIFY' ||
-      a.calculation?.emissionFactor?.sourceStatus === 'TODO_VERIFY' ||
-      a.calculation?.dataQuality === 'estimated'
+      a.calculation?.emissionFactor?.sourceStatus === 'TODO_VERIFY'
   );
   const unverifiedRecordCount =
     unverifiedRecords.length > 0 ? unverifiedRecords.length : summary?.unverifiedCount || 0;
@@ -127,6 +135,7 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {loadError && <div role="alert" className="text-amber-800">{loadError}</div>}
       {/* Header & Quick Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -187,17 +196,22 @@ export default function Dashboard() {
               They make up {unverifiedKg.toLocaleString()} kg ({unverifiedPct}%) of the total.
             </div>
             {affectedFactorTags.length > 0 && (
+              <>
+              <div className="font-medium">Unverified Factors · source pending</div>
               <div className="flex flex-wrap gap-1.5">
-                {affectedFactorTags.map((tag) => (
+                {affectedFactorTags.map((tag, index) => (
+                  <React.Fragment key={tag.factorCode || tag.plainName}>
+                  {index > 0 && <span aria-hidden="true">·</span>}
                   <span
-                    key={tag.factorCode || tag.plainName}
                     title={tag.factorCode}
                     className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-xs font-medium"
                   >
                     {tag.plainName}
                   </span>
+                  </React.Fragment>
                 ))}
               </div>
+              </>
             )}
             {summary.unverifiedActivities?.length > 0 && (
               <div className="space-y-1">
@@ -222,14 +236,26 @@ export default function Dashboard() {
         </div>
       )}
 
+      {summary?.hasGeographicProxies && summary?.geographicProxyActivities?.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 flex items-start gap-3 text-xs">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Geographic Proxy Factors:</strong>{' '}
+            {summary.geographicProxyActivities
+              .map(geographicProxyLabel)
+              .join(' · ')}
+          </div>
+        </div>
+      )}
+
       {/* KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>Total CO₂e Emissions</span>
             <TrendingDown className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">
+          <div className="mt-2 text-lg sm:text-2xl font-bold text-slate-900 break-words">
             {(summary?.total || 0).toLocaleString()} <span className="text-sm font-normal text-slate-500">kg</span>
           </div>
           <div className="mt-1 text-xs text-slate-500">
@@ -237,12 +263,12 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>Carbon Intensity</span>
             <Gauge className="w-4 h-4 text-blue-600" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">
+          <div className="mt-2 text-lg sm:text-2xl font-bold text-slate-900 break-words">
             {summary?.carbonIntensity !== null && summary?.carbonIntensity !== undefined
               ? summary.carbonIntensity
               : '—'}{' '}
@@ -260,12 +286,12 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>Scope 1 + 2 (Direct & Power)</span>
             <Zap className="w-4 h-4 text-amber-500" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-slate-900">
+          <div className="mt-2 text-lg sm:text-2xl font-bold text-slate-900 break-words">
             {((summary?.scope1 || 0) + (summary?.scope2 || 0)).toLocaleString()}{' '}
             <span className="text-sm font-normal text-slate-500">kg</span>
           </div>
@@ -274,14 +300,14 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>Identified Annual Savings</span>
             <Lightbulb className="w-4 h-4 text-emerald-600" />
           </div>
           {hasCalculatedActivity ? (
             <>
-              <div className="mt-2 text-2xl font-bold text-emerald-700">
+              <div className="mt-2 text-lg sm:text-2xl font-bold text-emerald-700 break-words">
                 ₹{totalSavingsOpp.toLocaleString()}
               </div>
               <div className="mt-1 text-xs text-slate-500">
@@ -298,7 +324,7 @@ export default function Dashboard() {
 
       {/* Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Scope Breakdown ({selectedPeriod})</h2>
           {scopeData.length === 0 ? (
             <div className="h-60 flex items-center justify-center text-xs text-slate-400">
@@ -330,7 +356,7 @@ export default function Dashboard() {
           )}
         </div>
 
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 lg:col-span-2 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Monthly Emission Trends (kg CO₂e)</h2>
           {trends.length === 0 ? (
             <div className="h-60 flex items-center justify-center text-xs text-slate-400">
@@ -412,7 +438,7 @@ export default function Dashboard() {
                   <div className="min-w-0">
                     <div className="font-semibold text-sm text-slate-900 truncate">{rec.title}</div>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      CAPEX ₹{rec.estimatedInvestment.toLocaleString()} · Payback {rec.paybackMonths} mo · Score {rec.priorityScore}/100
+                      CAPEX ₹{rec.estimatedInvestment.toLocaleString()} · Payback {rec.paybackMonths == null ? 'never' : `${rec.paybackMonths} mo`} · Score {rec.priorityScore}/100
                     </div>
                   </div>
                   <div className="text-right shrink-0">

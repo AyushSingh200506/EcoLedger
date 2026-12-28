@@ -15,13 +15,20 @@ import Passport from './pages/Passport';
 import CompanyProfile from './pages/CompanyProfile';
 
 function ProtectedRoute({ children }) {
-  const { user, loading } = useAuth();
+  const { user, loading, sessionError, refreshSession, forgetSession } = useAuth();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
         Loading EcoLedger...
       </div>
     );
+  }
+  if (sessionError) {
+    return <div className="min-h-screen flex items-center justify-center gap-4 text-sm" role="alert">
+      Session service unavailable.
+      <button onClick={refreshSession}>Retry</button>
+      <button onClick={forgetSession}>Sign in again</button>
+    </div>;
   }
   if (!user) return <Navigate to="/login" replace />;
   return children;

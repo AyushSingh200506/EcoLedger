@@ -11,9 +11,67 @@ const Recommendation = require('../models/Recommendation');
 const Report = require('../models/Report');
 const { getLatestPeriod, getSummaryForPeriod } = require('./calculationService');
 
-const REPORTS_DIR = path.join(__dirname, '..', '..', 'generated_reports');
-if (!fs.existsSync(REPORTS_DIR)) {
-  fs.mkdirSync(REPORTS_DIR, { recursive: true });
+function publicationRecoveryRequired(reportId, cause) {
+  const error = new Error('Report publication needs recovery. Review the report before retrying.', { cause });
+  error.code = 'REPORT_PUBLICATION_RECOVERY_REQUIRED';
+  error.reportId = reportId;
+  return error;
+}
+
+function removeUnpublishedPdf(filePath, reportId) {
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    console.error('[Reports] Candidate cleanup failed', reportId);
+  }
+}
+
+async function restorePublicationPredecessors({ organizationId, targetPeriod, prevActiveRows, reportId, fence }) {
+  if (!prevActiveRows.length) return;
+  const prevActiveIds = prevActiveRows.map(row => row._id);
+  const owned = {
+    _id: { $in: prevActiveIds }, organizationId, reportingPeriod: targetPeriod,
+    status: 'superseded', supersededByReportId: reportId,
+  };
+  if (fence) {
+    // An unacknowledged supersede may still be in flight. Advance the
+    // predecessor revision if it is still active, invalidating its filter.
+    const previous = prevActiveRows[0];
+    const version = previous.__v;
+    await Report.findOneAndUpdate({
+      _id: previous._id, organizationId, reportingPeriod: targetPeriod, status: 'active',
+      __v: version ?? { $exists: false },
+    }, { $set: { __v: (version ?? -1) + 1 } });
+  }
+  // Never overwrite another publication's active report or supersession.
+  const active = await Report.findOne({ organizationId, reportingPeriod: targetPeriod, status: 'active' }).lean();
+  if (active) return;
+  try {
+    await Report.updateMany(owned, {
+      $set: { status: 'active', supersededAt: null, supersededByReportId: null },
+    });
+  } catch (error) {
+    // A restoration acknowledgement can also be lost.
+    const restored = await Report.findOne({
+      _id: { $in: prevActiveIds }, organizationId, reportingPeriod: targetPeriod, status: 'active',
+    }).lean();
+    if (!restored) throw error;
+  }
+  const remaining = await Report.findOne(owned).lean();
+  if (remaining) {
+    const current = await Report.findOne({ organizationId, reportingPeriod: targetPeriod, status: 'active' }).lean();
+    if (!current) throw new Error('Owned predecessor remains superseded');
+  }
+}
+
+const DEFAULT_REPORTS_DIR = path.join(__dirname, '..', '..', 'generated_reports');
+
+function getReportsDir() {
+  const dir = process.env.REPORT_DIR ? path.resolve(process.env.REPORT_DIR) : DEFAULT_REPORTS_DIR;
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
 }
 
 const NOT_VERIFIED_NOTICE = 'Self-reported estimate. Not third-party verified.';
@@ -56,7 +114,7 @@ function formatRangeLine(rangeObj, unitSuffix = '', divisor = 1, decimals = 0) {
   return `P10-P90: ${fmt(rangeObj.p10)} to ${fmt(rangeObj.p90)}${unitSuffix}`;
 }
 
-async function buildPassportData({ organizationId, period }) {
+async function buildPassportData({ organizationId, period, skipAutoRetry = false }) {
   const org = await Organization.findById(organizationId).lean();
   if (!org) throw new Error('Organization not found');
 
@@ -65,7 +123,7 @@ async function buildPassportData({ organizationId, period }) {
     throw new Error('No reporting period specified and no verified activities found');
   }
 
-  const summary = await getSummaryForPeriod(organizationId, targetPeriod);
+  const summary = await getSummaryForPeriod(organizationId, targetPeriod, { skipAutoRetry });
   const calcs = await Calculation.find({ organizationId, reportingPeriod: targetPeriod })
     .populate('activityId')
     .lean();
@@ -83,7 +141,7 @@ async function buildPassportData({ organizationId, period }) {
     const f = (ef.factorId ? factorById.get(String(ef.factorId)) : null) || (ef.code ? factorByCode.get(ef.code) : null);
     if (f) {
       const efStatus =
-        ef.verificationStatus || ef.sourceStatus || f.verificationStatus || f.sourceStatus || 'verified';
+        ef.verificationStatus || ef.sourceStatus || f.verificationStatus || f.sourceStatus || 'TODO_VERIFY';
       return {
         ...c,
         emissionFactor: {
@@ -221,6 +279,9 @@ async function buildPassportData({ organizationId, period }) {
     return map[raw] || raw.replace(/_/g, ' ').replace(/\b\w/g, (m) => m.toUpperCase());
   };
 
+  const orgCountry = org?.address?.country || 'India';
+  const orgCountryLow = String(orgCountry).trim().toLowerCase();
+
   const activityRows = enrichedCalcs.map((c) => {
     const act = c.activityId || {};
     const docRec = act.documentId ? docById.get(String(act.documentId)) : null;
@@ -228,11 +289,16 @@ async function buildPassportData({ organizationId, period }) {
     const rowPeriod = act.reportingPeriodKey || c.reportingPeriod || targetPeriod;
     const resolvedDate = resolveActivityDate(act, docRec, rowPeriod);
     const categoryLabel = `${act.category || act.activityType || 'activity'} (${act.subType || act.activityType || 'n/a'})`;
-    const efStatus = ef.verificationStatus || ef.sourceStatus || 'verified';
-    const isUnverified = c.status === 'calculated' && efStatus === 'TODO_VERIFY';
+    const efStatus = ef.verificationStatus || ef.sourceStatus || 'TODO_VERIFY';
+    const isUnverified = c.status === 'calculated' && String(efStatus).toLowerCase() !== 'verified';
+    const isGeographicProxy =
+      c.status === 'calculated' &&
+      (['electricity', 'fuel'].includes(act.activityType) && ef.region
+        ? !['global', orgCountryLow].includes(String(ef.region).trim().toLowerCase())
+        : Boolean(ef.geographicProxy));
     const isMarked =
       c.status === 'calculated' &&
-      (isUnverified || c.dataQuality === 'estimated' || Boolean(c.warning));
+      (isUnverified || c.dataQuality === 'estimated' || Boolean(c.warning) || isGeographicProxy);
     return {
       period: resolvedDate.period,
       periodLabel: resolvedDate.periodLabel,
@@ -247,9 +313,13 @@ async function buildPassportData({ organizationId, period }) {
       scope: c.scope,
       quantity: c.activityQuantity,
       unit: c.activityUnit,
+      normalizedQuantity: c.normalizedQuantity ?? c.activityQuantity,
+      normalizedUnit: c.normalizedUnit || c.activityUnit,
       factorCode: ef.code || null,
       factorName: ef.name || null,
       factorRegion: ef.region || null,
+      geographicProxy: isGeographicProxy,
+      ambiguousSelection: Boolean(ef.ambiguousSelection),
       factorValue: ef.value ?? null,
       factorUnit: ef.unit || '',
       factorSourceName: ef.sourceName || 'Unspecified source',
@@ -277,6 +347,7 @@ async function buildPassportData({ organizationId, period }) {
     factorSnapshots.push({
       code: row.factorCode || row.category,
       region: row.factorRegion,
+      geographicProxy: row.geographicProxy,
       version: row.factorVersion,
       value: row.factorValue,
       unit: row.factorUnit,
@@ -301,17 +372,37 @@ async function buildPassportData({ organizationId, period }) {
   const todoVerifyFactors = [
     ...new Set(
       activityRows
-        .filter((r) => r.status === 'calculated' && r.sourceStatus === 'TODO_VERIFY')
+        .filter((r) => r.status === 'calculated' && String(r.sourceStatus).toLowerCase() !== 'verified')
         .map((r) => `${r.factorCode || r.category} (${r.factorSourceName})`)
     ),
   ];
   const ukSecondaryFactors = [
     ...new Set(
       activityRows
-        .filter((r) => r.status === 'calculated' && r.factorRegion === 'UK')
+        .filter(
+          (r) =>
+            r.status === 'calculated' &&
+            r.geographicProxy &&
+            String(r.factorRegion || '').trim().toLowerCase() === 'uk'
+        )
         .map((r) => `${r.factorCode || r.category} (${r.factorSourceName})`)
     ),
   ];
+  const geographicProxyFactors = [];
+  const seenProxyKeys = new Set();
+  for (const r of activityRows) {
+    if (r.status !== 'calculated' || !r.geographicProxy) continue;
+    const key = `${r.factorCode || r.category}:${r.factorRegion}`;
+    if (seenProxyKeys.has(key)) continue;
+    seenProxyKeys.add(key);
+    geographicProxyFactors.push({
+      code: r.factorCode || r.category,
+      activity: r.shortActivity || r.category,
+      factorRegion: r.factorRegion,
+      reportingRegion: orgCountry,
+      sourceName: r.factorSourceName,
+    });
+  }
 
   const evidenceDocuments = enrichedCalcs
     .filter((c) => c.status === 'calculated')
@@ -338,7 +429,8 @@ async function buildPassportData({ organizationId, period }) {
   const intensityBasis = formatIntensityBasis(summary.productionSource);
 
   const disclosures = [];
-  if (summary.scope3 === 0) {
+  const hasScope3Calculated = calculatedCalcs.some((c) => c.scope === 3);
+  if (!hasScope3Calculated) {
     disclosures.push(
       'Scope 3 Disclosure: No Scope 3 purchased material records were verified for this period; Scope 3 is reported as 0 kg CO2e (incomplete).'
     );
@@ -354,13 +446,29 @@ async function buildPassportData({ organizationId, period }) {
     disclosures.push(`Factor Snapshot: ${snapText}.`);
   }
   if (ukSecondaryFactors.length > 0) {
+    const ukLabels = [...new Set(geographicProxyFactors
+      .filter((g) => String(g.factorRegion || '').trim().toLowerCase() === 'uk')
+      .map((g) => g.activity))];
     disclosures.push(
-      `UK Secondary Factor Warning: Liquid fuel calculations use UK DESNZ 2026 secondary factors (${ukSecondaryFactors.join(', ')}), not India-specific national factors.`
+      `UK Secondary Factor Warning: ${ukLabels.join(', ')} ${ukLabels.length === 1 ? 'uses' : 'use'} a UK DESNZ 2026 secondary factor as a geographic proxy for ${orgCountry} (${ukSecondaryFactors.join(', ')}).`
     );
   }
-  if (hasIllustrativeFactor) {
+  const nonUkProxies = geographicProxyFactors.filter(
+    (g) => String(g.factorRegion || '').trim().toLowerCase() !== 'uk'
+  );
+  if (nonUkProxies.length > 0) {
     disclosures.push(
-      `Illustrative / Unverified Factor Warning: Marked rows (*) use Unverified factor - source pending or estimated factors${todoVerifyFactors.length > 0 ? `: ${todoVerifyFactors.join(', ')}` : ''}.`
+      `Geographic Proxy Warning: Secondary regional factors were applied (${nonUkProxies.map((g) => `${g.code} [${g.factorRegion}]`).join(', ')}) instead of ${orgCountry}-specific factors.`
+    );
+  }
+  if (activityRows.some((r) => r.ambiguousSelection)) {
+    disclosures.push(
+      'Factor Selection Notice: Multiple active factors tied for an activity; a deterministic selection was applied.'
+    );
+  }
+  if (todoVerifyFactors.length > 0) {
+    disclosures.push(
+      `Illustrative / Unverified Factor Warning: Unverified factor - source pending or estimated: ${todoVerifyFactors.join(', ')}.`
     );
   }
   if (summary.incompleteCount > 0 || summary.rejectedCount > 0) {
@@ -415,6 +523,7 @@ async function buildPassportData({ organizationId, period }) {
     manualEntrySharePct: sharePct(manualEntryCount),
     estimatedCount,
     estimatedSharePct: sharePct(estimatedCount),
+    pendingCount: summary.pendingCount || 0,
     rejectedCount: summary.rejectedCount || 0,
     incompleteCount: summary.incompleteCount || 0,
     excludedRecords: summary.excludedRecords || [],
@@ -422,6 +531,7 @@ async function buildPassportData({ organizationId, period }) {
 
   return {
     org,
+    reportingRegion: orgCountry,
     targetPeriod,
     summary,
     singularUnit,
@@ -430,7 +540,9 @@ async function buildPassportData({ organizationId, period }) {
     factorSnapshots,
     hasIllustrativeFactor,
     hasUnverifiedFactors: activityRows.some((r) => r.unverifiedFactor),
+    hasGeographicProxies: geographicProxyFactors.length > 0,
     ukSecondaryFactors,
+    geographicProxyFactors,
     evidenceDocuments,
     dataQuality,
     roadmapItems,
@@ -444,6 +556,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
   const data = await buildPassportData({ organizationId, period });
   const {
     org,
+    reportingRegion,
     targetPeriod,
     summary,
     singularUnit,
@@ -452,7 +565,9 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     factorSnapshots,
     hasIllustrativeFactor,
     hasUnverifiedFactors,
+    hasGeographicProxies,
     ukSecondaryFactors,
+    geographicProxyFactors,
     evidenceDocuments,
     dataQuality,
     roadmapItems,
@@ -461,11 +576,22 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     disclosures,
   } = data;
 
+  if (
+    !dataQuality ||
+    (dataQuality.calculatedCount === 0 &&
+      (dataQuality.rejectedCount || 0) === 0 &&
+      (dataQuality.incompleteCount || 0) === 0)
+  ) {
+    const err = new Error('Cannot publish an active Supplier Carbon Passport without at least one calculated activity');
+    err.status = 409;
+    throw err;
+  }
+
   const reportId = new mongoose.Types.ObjectId().toString();
   const generatedAt = new Date();
   const generatedDate = generatedAt.toISOString().slice(0, 10);
-  const filename = `supplier-carbon-passport-${org.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${targetPeriod}-${Date.now()}.pdf`;
-  const filePath = path.join(REPORTS_DIR, filename);
+  const filename = `supplier-carbon-passport-${org.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${targetPeriod}-${reportId}.pdf`;
+  const filePath = path.join(getReportsDir(), filename);
 
   // Build grouped factor source references [A], [B], ... dynamically from actual calculated records
   const factorSourceGroups = [];
@@ -489,6 +615,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
         sourceName: row.factorSourceName,
         sourceStatus: row.sourceStatus,
         region: row.factorRegion,
+        geographicProxy: row.geographicProxy,
         unverified: row.unverifiedFactor,
         items: [],
       };
@@ -507,13 +634,43 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
 
   // Dynamic Read-this-first caveats (only list caveats that actually apply to this passport)
   const readThisFirstNotes = [];
-  const ukUsedRows = activityRows.filter((r) => r.status === 'calculated' && r.factorRegion === 'UK');
+  const ukUsedRows = activityRows.filter(
+    (r) =>
+      r.status === 'calculated' &&
+      r.geographicProxy &&
+      String(r.factorRegion || '').trim().toLowerCase() === 'uk'
+  );
   if (ukUsedRows.length > 0) {
     const ukLabels = [...new Set(ukUsedRows.map((r) => r.shortActivity || r.category))];
     const ukVerb = ukLabels.length === 1 ? 'uses' : 'use';
+    const targetRegionLabel =
+      String(reportingRegion || 'India').trim().toLowerCase() === 'india'
+        ? 'an India-specific'
+        : `a ${reportingRegion}-specific`;
     readThisFirstNotes.push(
-      `UK Secondary Factor Warning: ${ukLabels.join(', ')} ${ukVerb} a UK (DESNZ 2026) secondary factor, not an India-specific one.`
+      `UK Secondary Factor Warning: ${ukLabels.join(', ')} ${ukVerb} a UK (DESNZ 2026) secondary factor as a geographic proxy, not ${targetRegionLabel} one.`
     );
+  }
+  const otherProxyRows = activityRows.filter(
+    (r) =>
+      r.status === 'calculated' &&
+      r.geographicProxy &&
+      String(r.factorRegion || '').trim().toLowerCase() !== 'uk'
+  );
+  if (otherProxyRows.length > 0) {
+    const byRegion = new Map();
+    for (const r of otherProxyRows) {
+      const reg = r.factorRegion || 'Other';
+      if (!byRegion.has(reg)) byRegion.set(reg, new Set());
+      byRegion.get(reg).add(r.shortActivity || r.category);
+    }
+    for (const [reg, labels] of byRegion.entries()) {
+      const list = [...labels];
+      const verb = list.length === 1 ? 'uses' : 'use';
+      readThisFirstNotes.push(
+        `Geographic Proxy Warning: ${list.join(', ')} ${verb} a ${reg} factor rather than a ${reportingRegion}-specific one.`
+      );
+    }
   }
   const unverifiedUsedRows = activityRows.filter((r) => r.status === 'calculated' && r.unverifiedFactor);
   if (unverifiedUsedRows.length > 0) {
@@ -789,10 +946,10 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       // Col 5: Factor status pill
       if (!isCalc) {
         pill('Excluded', x + 5, ry + 8, C.amber, C.amberBg);
-      } else if (r.unverifiedFactor || r.sourceStatus === 'TODO_VERIFY') {
+      } else if (r.unverifiedFactor || String(r.sourceStatus).toLowerCase() !== 'verified') {
         pill('Unverified', x + 5, ry + 8, C.amber, C.amberBg);
-      } else if (r.factorRegion === 'UK') {
-        pill('Checked (UK)', x + 5, ry + 8, '#065f46', C.mint);
+      } else if (r.geographicProxy) {
+        pill(`Checked (${r.factorRegion})`, x + 5, ry + 8, '#065f46', C.mint);
       } else {
         pill('Source checked', x + 5, ry + 8, '#065f46', C.mint);
       }
@@ -830,7 +987,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
 
     const footnoteText =
       (hasIllustrativeFactor
-        ? '* Indicates a factor marked Unverified factor - source pending, an estimated secondary factor, or a factor year mismatch fallback.   '
+        ? '* Indicates Unverified factor - source pending, a geographic proxy, an estimated result, or a factor validity warning.   '
         : '') +
       `Ref letters point to the factor sources table below.   Excluded Records: Rejected = ${dataQuality.rejectedCount} | Incomplete = ${dataQuality.incompleteCount}. Excluded records are never counted as zero.`;
     doc.fillColor(C.mute).font('Helvetica').fontSize(7).text(footnoteText, M, doc.y, { width: W });
@@ -844,8 +1001,10 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       const nameList = grp.items.map((it) => it.name).join(', ');
       const idVerList = grp.items.map((it) => `${it.code} v${it.version}`).join(', ');
       const valList = [...new Set(grp.items.map((it) => `${it.value} ${it.unit}`))].join(' / ');
-      const sourceText = grp.region === 'UK' && !/UK secondary/i.test(grp.sourceName)
-        ? `${grp.sourceName} (UK secondary factor)`
+      const sourceText = grp.geographicProxy
+        ? grp.region === 'UK'
+          ? (/UK secondary/i.test(grp.sourceName) ? grp.sourceName : `${grp.sourceName} (UK secondary factor)`)
+          : `${grp.sourceName} (${grp.region} proxy factor)`
         : grp.sourceName;
 
       doc.font('Helvetica-Bold').fontSize(7.5);
@@ -908,10 +1067,10 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
         x += fc[2];
         doc.fillColor(C.body).font('Helvetica').fontSize(7.5).text(sourceText, x + 5, ry + 6, { width: fc[3] - 10 });
         x += fc[3];
-        if (grp.unverified || grp.sourceStatus === 'TODO_VERIFY') {
+        if (grp.unverified || String(grp.sourceStatus).toLowerCase() !== 'verified') {
           pill('Unverified', x + 5, ry + 6, C.amber, C.amberBg);
-        } else if (grp.region === 'UK') {
-          pill('Checked (UK)', x + 5, ry + 6, '#065f46', C.mint);
+        } else if (grp.geographicProxy) {
+          pill(`Checked (${grp.region})`, x + 5, ry + 6, '#065f46', C.mint);
         } else {
           pill('Checked', x + 5, ry + 6, '#065f46', C.mint);
         }
@@ -966,9 +1125,36 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     }
 
     // ---------- Roadmap ----------
+    const roadmapColumns = [195, 65, 70, 80, 105]; // sum = 515
+    const measureRoadmapRow = (rec) => {
+      const paybackRange = rec.ranges?.paybackMonths
+        ? `P10-P90: ${rec.ranges.paybackMonths.p10}-${rec.ranges.paybackMonths.p90} mo`
+        : null;
+      const payback = rec.paybackMonths == null ? 'No payback' : `${rec.paybackMonths} mo`;
+      const cells = [
+        `${rec.title} [${rec.status}]`,
+        Number(rec.estimatedInvestment).toLocaleString(),
+        Number(rec.annualCostSavings).toLocaleString(),
+        `${Number(rec.annualEmissionReduction).toLocaleString()} kg`,
+        paybackRange ? `${payback}\n${paybackRange}` : payback,
+      ];
+      const heights = cells.map((c, k) => {
+        doc.font(k === 0 ? 'Helvetica-Bold' : 'Helvetica').fontSize(k === 0 ? 7.5 : 8);
+        return doc.heightOfString(c, { width: roadmapColumns[k] - 10, align: k ? 'right' : 'left' });
+      });
+      return { cells, height: Math.max(20, Math.max(...heights) + 12) };
+    };
+    const roadmapAssumptions = `Assumptions Status: ${roadmapAssumptionsStatus}. ${ROADMAP_DISCLAIMER} Ranges (P10-P90) reflect assumption uncertainty, not measured outcomes.`;
+    if (roadmapItems.length > 0) {
+      const firstRow = measureRoadmapRow(roadmapItems[0]);
+      doc.font('Helvetica').fontSize(7.5);
+      const assumptionsHeight = doc.heightOfString(roadmapAssumptions, { width: W });
+      // Reserve the heading, assumptions, table header and first row as one block.
+      need(48 + assumptionsHeight + 8 + 20 + firstRow.height + 4);
+    }
     h2(`Decarbonization ideas (roadmap for ${targetPeriod}, not commitments)`);
     doc.fillColor(C.mute).font('Helvetica').fontSize(7.5).text(
-      `Assumptions Status: ${roadmapAssumptionsStatus}. ${ROADMAP_DISCLAIMER} Ranges (P10-P90) reflect assumption uncertainty, not measured outcomes.`,
+      roadmapAssumptions,
       M,
       doc.y,
       { width: W }
@@ -981,7 +1167,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       doc.moveDown(0.5);
       reset();
     } else {
-      const rc = [215, 70, 78, 78, 74]; // sum = 515
+      const rc = roadmapColumns;
       const rh = ['Action (status)', 'Cost (INR)', 'Saves / yr', 'CO2 cut / yr', 'Payback'];
       const drawRoadmapHeader = () => {
         need(20);
@@ -1002,22 +1188,13 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       drawRoadmapHeader();
 
       roadmapItems.forEach((rec, i) => {
-        const titleWithStatus = `${rec.title} [${rec.status}]`;
-        doc.font('Helvetica-Bold').fontSize(8);
-        const th = doc.heightOfString(titleWithStatus, { width: rc[0] - 10 });
-        const hh = Math.max(20, th + 10);
+        // Measure with the same fonts and widths used below, including padding.
+        const { cells, height: hh } = measureRoadmapRow(rec);
         if (need(hh + 2)) {
           drawRoadmapHeader();
         }
         const ry = doc.y;
         if (i % 2 === 1) doc.rect(M, ry, W, hh).fill(C.soft);
-        const cells = [
-          titleWithStatus,
-          Number(rec.estimatedInvestment).toLocaleString(),
-          Number(rec.annualCostSavings).toLocaleString(),
-          `${Number(rec.annualEmissionReduction).toLocaleString()} kg`,
-          `${rec.paybackMonths} mo`,
-        ];
         let x = M;
         cells.forEach((c, k) => {
           doc.fillColor(k === 0 ? C.ink : C.body)
@@ -1084,9 +1261,31 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       doc.page.margins.bottom = prevBottom;
     }
 
+    let pdfByteLength = 0;
+    doc.on('data', (chunk) => {
+      pdfByteLength += chunk.length;
+    });
     doc.end();
-    stream.on('finish', resolve);
-    stream.on('error', reject);
+    stream.on('finish', () => {
+      if (pdfByteLength <= 0 || (fs.existsSync(filePath) && fs.statSync(filePath).size <= 0)) {
+        try {
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } catch {
+          // Ignore cleanup errors
+        }
+        reject(new Error('Generated PDF artifact failed validation'));
+        return;
+      }
+      resolve();
+    });
+    stream.on('error', (streamErr) => {
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        // Preserve original write stream error
+      }
+      reject(streamErr);
+    });
   });
 
   const passportData = {
@@ -1096,6 +1295,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     organizationName: org.name,
     industry: org.industry,
     companySize: org.companySize,
+    reportingRegion,
     location: [org.address?.city, org.address?.state, org.address?.country].filter(Boolean).join(', '),
     productName: org.production?.productName || 'Manufactured Goods',
     reportingPeriod: targetPeriod,
@@ -1118,7 +1318,9 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     factorSnapshots,
     hasIllustrativeFactor,
     hasUnverifiedFactors,
+    hasGeographicProxies,
     ukSecondaryFactors,
+    geographicProxyFactors,
     evidenceDocuments,
     activityRows,
     dataQuality,
@@ -1130,33 +1332,102 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     disclosures,
   };
 
-  await Report.updateMany(
-    { organizationId, reportingPeriod: targetPeriod, status: { $ne: 'superseded' } },
-    { status: 'superseded', supersededAt: generatedAt }
-  );
-
-  const report = await Report.create({
-    _id: reportId,
+  const prevActiveRows = await Report.find({
     organizationId,
     reportingPeriod: targetPeriod,
-    title: `${org.name} - Supplier Carbon Passport (${targetPeriod})`,
     status: 'active',
-    totalEmissions: summary.total,
-    scope1Emissions: summary.scope1,
-    scope2Emissions: summary.scope2,
-    scope3Emissions: summary.scope3,
-    carbonIntensity: summary.carbonIntensity,
-    productionUnits: summary.unitsProduced,
-    productionSource: summary.productionSource,
-    productionUnit: summary.productionUnit,
-    unit: 'kgCO2e',
-    disclosures,
-    passportData,
-    filePath,
-    fileUrl: `/api/v1/reports/${reportId}/download`,
-    generatedBy: userId,
-    generatedAt,
-  });
+  })
+    .select('_id __v')
+    .lean();
+  if (prevActiveRows.length > 1) {
+    throw publicationRecoveryRequired(reportId, new Error('Multiple active predecessors'));
+  }
+  const previous = prevActiveRows[0];
+  if (previous) {
+    let result;
+    try {
+      result = await Report.updateMany({
+        _id: previous._id, organizationId, reportingPeriod: targetPeriod, status: 'active',
+        __v: previous.__v ?? { $exists: false },
+      }, { $set: { status: 'superseded', supersededAt: generatedAt,
+        supersededByReportId: reportId, __v: (previous.__v ?? -1) + 1 } });
+    } catch (error) {
+      try {
+        await restorePublicationPredecessors({ organizationId, targetPeriod, prevActiveRows, reportId, fence: true });
+      } catch (recoveryError) {
+        throw publicationRecoveryRequired(reportId, new AggregateError([error, recoveryError]));
+      }
+      // No replacement creation was attempted.
+      removeUnpublishedPdf(filePath, reportId);
+      throw publicationRecoveryRequired(reportId, error);
+    }
+    if (result.modifiedCount !== 1) {
+      removeUnpublishedPdf(filePath, reportId);
+      throw Object.assign(new Error('Report publication changed concurrently'), { status: 409 });
+    }
+  }
+
+  let report;
+  try {
+    report = await Report.create({
+      _id: reportId,
+      organizationId,
+      reportingPeriod: targetPeriod,
+      title: `${org.name} - Supplier Carbon Passport (${targetPeriod})`,
+      status: 'active',
+      totalEmissions: summary.total,
+      scope1Emissions: summary.scope1,
+      scope2Emissions: summary.scope2,
+      scope3Emissions: summary.scope3,
+      carbonIntensity: summary.carbonIntensity,
+      productionUnits: summary.unitsProduced,
+      productionSource: summary.productionSource,
+      productionUnit: summary.productionUnit,
+      unit: 'kgCO2e',
+      disclosures,
+      passportData,
+      filePath,
+      fileUrl: `/api/v1/reports/${reportId}/download`,
+      generatedBy: userId,
+      generatedAt,
+    });
+  } catch (createErr) {
+    // A rejected write can still have committed. Reconcile by the ID and
+    // ownership assigned to this candidate before touching its PDF.
+    let candidate;
+    try {
+      candidate = await Report.findOne({ _id: reportId, organizationId, reportingPeriod: targetPeriod }).lean();
+    } catch {
+      console.error('[Reports] Publication outcome unavailable; candidate retained', reportId);
+      throw publicationRecoveryRequired(reportId, createErr);
+    }
+    if (candidate) {
+      if (candidate.filePath !== filePath) {
+        console.error('[Reports] Candidate ownership mismatch; file retained', reportId);
+        throw publicationRecoveryRequired(reportId, createErr);
+      }
+      return candidate;
+    }
+    // Only a definite rejection permits cleanup. A missing read following a
+    // transport error cannot rule out a write still in flight.
+    const definitelyRejected = createErr?.code === 11000 || createErr?.name === 'ValidationError';
+    if (!definitelyRejected) {
+      console.error('[Reports] Publication outcome uncertain; candidate retained', reportId);
+    } else {
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch {
+        console.error('[Reports] Candidate cleanup failed', reportId);
+      }
+    }
+    try {
+      await restorePublicationPredecessors({ organizationId, targetPeriod, prevActiveRows, reportId });
+    } catch (recoveryError) {
+      throw publicationRecoveryRequired(reportId, new AggregateError([createErr, recoveryError]));
+    }
+    if (!definitelyRejected) throw publicationRecoveryRequired(reportId, createErr);
+    throw createErr;
+  }
 
   return report;
 }

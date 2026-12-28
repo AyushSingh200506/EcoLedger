@@ -133,7 +133,17 @@ def _evaluate_subset(
         return 0.0, 0.0, 0.0, 0.0, 0.0, None
 
     capex = sum(a.estimatedInvestment for a in subset)
-    savings = sum(a.annualCostSavings for a in subset)
+    savings = 0.0
+    grouped_savings: Dict[str, List[OptimizableAction]] = {}
+    for action in subset:
+        if action.group and action.reductionFraction:
+            grouped_savings.setdefault(action.group, []).append(action)
+        else:
+            savings += action.annualCostSavings
+    for actions in grouped_savings.values():
+        sum_f = sum(a.reductionFraction or 0 for a in actions)
+        remaining = math.prod(1 - (a.reductionFraction or 0) for a in actions)
+        savings += sum(a.annualCostSavings for a in actions) * (1 - remaining) / sum_f
 
     ungrouped_co2 = 0.0
     grouped: Dict[str, List[OptimizableAction]] = {}
@@ -621,7 +631,7 @@ def simulate_what_if(inp: WhatIfInput) -> WhatIfOutput:
 
     resolved, used_defaults, defaults_used = resolve_factors(
         factors_for_sim,
-        keys=["gridKgPerKwh", "steelVirginKgPerKg", "steelRecycledKgPerKg"],
+        keys=["gridKgPerKwh", "dieselKgPerLitre", "steelVirginKgPerKg", "steelRecycledKgPerKg"],
     )
     grid_ef = resolved["gridKgPerKwh"]
     steel_virgin_ef = resolved["steelVirginKgPerKg"]
@@ -630,8 +640,10 @@ def simulate_what_if(inp: WhatIfInput) -> WhatIfOutput:
     warnings: List[str] = []
     baseline_total = inp.baselineScope1Kg + inp.baselineScope2Kg + inp.baselineScope3Kg
 
-    # Scope 1 reduction driven by diesel reduction %
-    proj_s1 = inp.baselineScope1Kg * (1.0 - inp.dieselReductionPct / 100.0)
+    diesel_baseline_kg = min(inp.baselineScope1Kg,
+                             inp.monthlyDieselLitres * resolved["dieselKgPerLitre"])
+    diesel_saved_kg = diesel_baseline_kg * inp.dieselReductionPct / 100.0
+    proj_s1 = inp.baselineScope1Kg - diesel_saved_kg
 
     # Scope 2 reduction: consistent kWh calculation for efficiency % + rooftop solar
     effective_elec_kwh = (
@@ -661,14 +673,16 @@ def simulate_what_if(inp: WhatIfInput) -> WhatIfOutput:
     proj_total = proj_s1 + proj_s2 + proj_s3
     monthly_co2_saved = max(0.0, baseline_total - proj_total)
 
+    using_fallback_elec_rate = not (inp.monthlyElectricityKwh > 0 and inp.monthlyElectricityCostInr > 0)
+    using_fallback_diesel_rate = not (inp.monthlyDieselLitres > 0 and inp.monthlyDieselCostInr > 0)
     elec_rate = (
         (inp.monthlyElectricityCostInr / inp.monthlyElectricityKwh)
-        if inp.monthlyElectricityKwh > 0 and inp.monthlyElectricityCostInr > 0
+        if not using_fallback_elec_rate
         else 8.4
     )
     diesel_rate = (
         (inp.monthlyDieselCostInr / inp.monthlyDieselLitres)
-        if inp.monthlyDieselLitres > 0 and inp.monthlyDieselCostInr > 0
+        if not using_fallback_diesel_rate
         else 90.0
     )
 
@@ -698,6 +712,11 @@ def simulate_what_if(inp: WhatIfInput) -> WhatIfOutput:
     assumptions = {
         "materialCostSavingsFraction": inp.materialCostSavingsFraction,
         "materialCostSavingsLabel": "ASSUMPTION" if inp.materialCostSavingsFraction == DEFAULT_MATERIAL_COST_SAVING_FRACTION else "CUSTOM",
+        "electricityTariffInrPerKwh": round(elec_rate, 4),
+        "electricityTariffLabel": "ASSUMPTION" if using_fallback_elec_rate else "ACTUAL",
+        "dieselPriceInrPerLitre": round(diesel_rate, 4),
+        "dieselPriceLabel": "ASSUMPTION" if using_fallback_diesel_rate else "ACTUAL",
+        "tariffFallbackUsed": using_fallback_elec_rate or using_fallback_diesel_rate,
     }
 
     return WhatIfOutput(

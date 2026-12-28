@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { createModel } = require('../config/createModel');
+const { PERIOD_REGEX } = require('../utils/validation');
 
 const recommendationSchema = new mongoose.Schema(
   {
@@ -12,7 +13,7 @@ const recommendationSchema = new mongoose.Schema(
     estimatedInvestment: { type: Number, required: true, min: 0 },
     annualCostSavings: { type: Number, required: true, min: 0 },
     annualEmissionReduction: { type: Number, required: true, min: 0 },
-    paybackMonths: { type: Number, required: true, min: 0 },
+    paybackMonths: { type: Number, default: null, min: 0 },
     roiPct: { type: Number, default: 0 },
     financialScore: { type: Number, default: 0 },
     carbonScore: { type: Number, default: 0 },
@@ -23,7 +24,15 @@ const recommendationSchema = new mongoose.Schema(
       enum: ['suggested', 'accepted', 'in_progress', 'implemented', 'dismissed'],
       default: 'suggested',
     },
-    reportingPeriod: { type: String, default: null },
+    reportingPeriod: {
+      type: String,
+      trim: true,
+      default: null,
+      validate: {
+        validator: (v) => v === null || v === undefined || (typeof v === 'string' && PERIOD_REGEX.test(v)),
+        message: 'reportingPeriod must be in YYYY-MM format (month 01-12)',
+      },
+    },
     group: { type: String, default: null },
     reductionFraction: { type: Number, default: null },
     excludes: { type: [String], default: [] },
@@ -41,6 +50,17 @@ const recommendationSchema = new mongoose.Schema(
 );
 
 recommendationSchema.index({ organizationId: 1, reportingPeriod: 1, priorityScore: -1 });
+recommendationSchema.index({ organizationId: 1, reportingPeriod: 1, code: 1 }, { unique: true });
 recommendationSchema.index({ organizationId: 1, code: 1 });
 
-module.exports = createModel('Recommendation', recommendationSchema);
+module.exports = createModel('Recommendation', recommendationSchema, (doc) => {
+  if (doc.reportingPeriod !== undefined && doc.reportingPeriod !== null) {
+    if (typeof doc.reportingPeriod !== 'string' || !PERIOD_REGEX.test(doc.reportingPeriod.trim())) {
+      const err = new Error('reportingPeriod must be in YYYY-MM format (month 01-12)');
+      err.name = 'ValidationError';
+      err.status = 400;
+      throw err;
+    }
+    doc.reportingPeriod = doc.reportingPeriod.trim();
+  }
+});

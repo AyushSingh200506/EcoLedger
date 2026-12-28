@@ -8,8 +8,21 @@ const Organization = require('../models/Organization');
 const Recommendation = require('../models/Recommendation');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
-const { getLatestPeriod, getPeriodUnitsProduced, getSummaryForPeriod } = require('../services/calculationService');
-const { parsePeriodParam } = require('../utils/validation');
+const {
+  convertActivityQuantity,
+  getLatestPeriod,
+  getPeriodBoundsUtc,
+  getPeriodUnitsProduced,
+  getSummaryForPeriod,
+  isFactorValidForPeriod,
+} = require('../services/calculationService');
+const {
+  parsePeriodParam,
+  parseObjectIdParam,
+  requireObjectBody,
+  parseNonNegativeNumber,
+  parseOptionalString,
+} = require('../utils/validation');
 const {
   callRecommendationsFrontier,
   callRecommendationsOptimize,
@@ -40,39 +53,87 @@ async function buildPeriodMetrics(organizationId, period) {
   const activities = await Activity.find({
     organizationId,
     reportingPeriodKey: targetPeriod,
-    verificationStatus: 'verified',
+    verificationStatus: { $ne: 'pending' },
   }).lean();
-  const summary = await getSummaryForPeriod(organizationId, targetPeriod);
+  const calcs = activities.length > 0
+    ? await Calculation.find({
+        organizationId,
+        activityId: { $in: activities.map((a) => a._id) },
+      })
+        .select('activityId status emissionFactor emissions normalizedQuantity')
+        .lean()
+    : [];
+  const calculatedByActivity = new Map(
+    calcs.filter((c) => c.status === 'calculated').map((c) => [String(c.activityId), c])
+  );
+  const summary = await getSummaryForPeriod(organizationId, targetPeriod, { skipAutoRetry: true });
 
   let elecKwh = 0;
   let elecCost = 0;
+  let elecEmissionsKg = 0;
   let dieselL = 0;
   let dieselCost = 0;
+  let dieselEmissionsKg = 0;
   let steelKg = 0;
+  let steelEmissionsKg = 0;
   let plasticKg = 0;
+  let plasticEmissionsKg = 0;
   let materialCost = 0;
 
   for (const a of activities) {
+    const calc = calculatedByActivity.get(String(a._id));
+    if (!calc) continue;
     const qty = Number(a.quantity) || 0;
     const cost = Number(a.cost?.amount) || 0;
-    const unit = (a.unit || '').toLowerCase();
+    const emKg = Number(calc.emissions?.value) || 0;
 
     if (a.activityType === 'electricity') {
-      elecKwh += unit === 'mwh' ? qty * 1000 : qty;
+      const kwh = convertActivityQuantity(qty, a.unit, 'kWh');
+      if (kwh !== null) {
+        elecKwh += kwh;
+        elecEmissionsKg += emKg;
+      }
       elecCost += cost;
     } else if (a.activityType === 'fuel' && a.fuelType === 'diesel') {
-      dieselL += unit === 'kl' ? qty * 1000 : qty;
+      const litres = convertActivityQuantity(qty, a.unit, 'litre');
+      if (litres !== null) {
+        dieselL += litres;
+        dieselEmissionsKg += emKg;
+      }
       dieselCost += cost;
     } else if (a.activityType === 'purchased_material') {
-      const kg = unit === 'tonne' || unit === 'tonnes' || unit === 'mt' ? qty * 1000 : qty;
-      if (a.materialType === 'steel') steelKg += kg;
-      if (a.materialType === 'plastic') plasticKg += kg;
-      materialCost += cost;
+      const kg = convertActivityQuantity(qty, a.unit, 'kg');
+      if (a.materialType === 'steel') {
+        if (kg !== null) {
+          steelKg += kg;
+          steelEmissionsKg += emKg;
+        }
+        materialCost += cost;
+      }
+      if (a.materialType === 'plastic' && kg !== null) {
+        plasticKg += kg;
+        plasticEmissionsKg += emKg;
+      }
     }
+  }
+
+  const ledgerFactors = {};
+  if (elecKwh > 0 && elecEmissionsKg > 0) {
+    ledgerFactors.gridKgPerKwh = Number((elecEmissionsKg / elecKwh).toFixed(6));
+  }
+  if (dieselL > 0 && dieselEmissionsKg > 0) {
+    ledgerFactors.dieselKgPerLitre = Number((dieselEmissionsKg / dieselL).toFixed(6));
+  }
+  if (steelKg > 0 && steelEmissionsKg > 0) {
+    ledgerFactors.steelVirginKgPerKg = Number((steelEmissionsKg / steelKg).toFixed(6));
+  }
+  if (plasticKg > 0 && plasticEmissionsKg > 0) {
+    ledgerFactors.plasticKgPerKg = Number((plasticEmissionsKg / plasticKg).toFixed(6));
   }
 
   return {
     targetPeriod,
+    region: org?.address?.country || 'India',
     unitsProduced: getPeriodUnitsProduced(org, targetPeriod),
     summary,
     elecKwh,
@@ -82,14 +143,84 @@ async function buildPeriodMetrics(organizationId, period) {
     steelKg,
     plasticKg,
     materialCost,
+    ledgerFactors,
   };
 }
 
-async function getActiveRecommendationFactors() {
+async function getActiveRecommendationFactors(targetPeriod = null, region = 'India', ledgerFactors = {}) {
   const active = await EmissionFactor.find({ status: 'active' }).sort({ version: -1 }).lean();
-  const findFactor = (code, activityType, subType) =>
-    active.find((f) => f.code === code) ||
-    active.find((f) => f.activityType === activityType && f.subType === subType);
+  const bounds = targetPeriod ? getPeriodBoundsUtc(targetPeriod) : { start: null, end: null, year: null };
+  const targetRegion = String(region || 'India').trim().toLowerCase();
+  const scoreRegion = (f) => {
+    const fRegion = String(f.region || '').trim().toLowerCase();
+    if (fRegion === targetRegion) return 2;
+    if (fRegion === 'global') return 1;
+    return 0;
+  };
+  const codeKey = (f) => String(f.code || f.name || '').trim().toUpperCase();
+
+  const findFactor = (preferredCode, activityType, subType) => {
+    const candidates = active.filter(
+      (f) => f.activityType === activityType && String(f.subType || '').toLowerCase() === subType
+    );
+    if (candidates.length === 0) return null;
+
+    const sortFn = (list) =>
+      [...list].sort((a, b) => {
+        const rDiff = scoreRegion(b) - scoreRegion(a);
+        if (rDiff !== 0) return rDiff;
+        const yDiff = Number(b.reportingYear || 0) - Number(a.reportingYear || 0);
+        if (yDiff !== 0) return yDiff;
+        if ((b.code === preferredCode) !== (a.code === preferredCode)) {
+          return b.code === preferredCode ? 1 : -1;
+        }
+        const vDiff = Number(b.version || 1) - Number(a.version || 1);
+        if (vDiff !== 0) return vDiff;
+        return codeKey(b).localeCompare(codeKey(a));
+      });
+
+    if (bounds.year != null || (bounds.start && bounds.end)) {
+      const valid = candidates.filter((f) => isFactorValidForPeriod(f, bounds));
+      if (valid.length > 0) return sortFn(valid)[0];
+
+      const isEarlier = (f) => {
+        if (bounds.start) {
+          const vt = f.validTo ? new Date(f.validTo) : null;
+          const vf = f.validFrom ? new Date(f.validFrom) : null;
+          if (vt && !Number.isNaN(vt.getTime())) return vt < bounds.start;
+          if (vf && !Number.isNaN(vf.getTime())) return vf < bounds.start;
+        }
+        if (bounds.year != null && f.reportingYear != null) {
+          return Number(f.reportingYear) < bounds.year;
+        }
+        return false;
+      };
+      const earlier = candidates.filter(isEarlier);
+      if (earlier.length > 0) {
+        return [...earlier].sort((a, b) => {
+          const rDiff = scoreRegion(b) - scoreRegion(a);
+          if (rDiff !== 0) return rDiff;
+          const ta = new Date(a.validTo || a.validFrom || 0).getTime() || 0;
+          const tb = new Date(b.validTo || b.validFrom || 0).getTime() || 0;
+          if (tb !== ta) return tb - ta;
+          const yDiff = Number(b.reportingYear || 0) - Number(a.reportingYear || 0);
+          if (yDiff !== 0) return yDiff;
+          return Number(b.version || 1) - Number(a.version || 1);
+        })[0];
+      }
+      return [...candidates].sort((a, b) => {
+        const rDiff = scoreRegion(b) - scoreRegion(a);
+        if (rDiff !== 0) return rDiff;
+        const ta = a.validFrom ? new Date(a.validFrom).getTime() : Infinity;
+        const tb = b.validFrom ? new Date(b.validFrom).getTime() : Infinity;
+        if (ta !== tb) return ta - tb;
+        const yDiff = Number(a.reportingYear || 0) - Number(b.reportingYear || 0);
+        if (yDiff !== 0) return yDiff;
+        return Number(b.version || 1) - Number(a.version || 1);
+      })[0];
+    }
+    return sortFn(candidates)[0];
+  };
 
   const grid = findFactor('IN_GRID_ELECTRICITY_2026', 'electricity', 'grid');
   const diesel = findFactor('IN_DIESEL_COMBUSTION_2026', 'fuel', 'diesel');
@@ -98,11 +229,19 @@ async function getActiveRecommendationFactors() {
   const plastic = findFactor('MAT_PLASTIC_AVG_2026', 'purchased_material', 'plastic');
 
   const factors = {};
-  if (grid?.value != null) factors.gridKgPerKwh = Number(grid.value);
-  if (diesel?.value != null) factors.dieselKgPerLitre = Number(diesel.value);
-  if (steelVirgin?.value != null) factors.steelVirginKgPerKg = Number(steelVirgin.value);
+  if (grid?.value != null) {
+    factors.gridKgPerKwh = ledgerFactors.gridKgPerKwh ?? Number(grid.value);
+  }
+  if (diesel?.value != null) {
+    factors.dieselKgPerLitre = ledgerFactors.dieselKgPerLitre ?? Number(diesel.value);
+  }
+  if (steelVirgin?.value != null) {
+    factors.steelVirginKgPerKg = ledgerFactors.steelVirginKgPerKg ?? Number(steelVirgin.value);
+  }
   if (steelRecycled?.value != null) factors.steelRecycledKgPerKg = Number(steelRecycled.value);
-  if (plastic?.value != null) factors.plasticKgPerKg = Number(plastic.value);
+  if (plastic?.value != null) {
+    factors.plasticKgPerKg = ledgerFactors.plasticKgPerKg ?? Number(plastic.value);
+  }
   return factors;
 }
 
@@ -110,10 +249,8 @@ async function generateRecommendationsForPeriod(organizationId, period) {
   const targetPeriod = period || (await getLatestPeriod(organizationId));
   if (!targetPeriod) return [];
 
-  const [m, factors] = await Promise.all([
-    buildPeriodMetrics(organizationId, targetPeriod),
-    getActiveRecommendationFactors(),
-  ]);
+  const m = await buildPeriodMetrics(organizationId, targetPeriod);
+  const factors = await getActiveRecommendationFactors(targetPeriod, m.region, m.ledgerFactors);
 
   const scoredRes = await callRecommendationsScore({
     monthlyElectricityKwh: m.elecKwh,
@@ -127,38 +264,52 @@ async function generateRecommendationsForPeriod(organizationId, period) {
     factors,
   });
   const scored = Array.isArray(scoredRes) ? scoredRes : scoredRes?.recommendations || [];
+  const defaultsUsed = Array.isArray(scoredRes?.defaultsUsed) ? scoredRes.defaultsUsed : [];
 
-  // Keep accepted/implemented statuses if recommendation code already exists
-  const existing = await Recommendation.find({ organizationId }).lean();
-  const statusByCode = new Map(existing.map((e) => [e.code, e.status]));
-
-  await Recommendation.deleteMany({
-    organizationId,
-    status: { $in: ['suggested', 'dismissed'] },
-  });
+  // Preserve accepted/in_progress/implemented statuses only within the same reporting period
+  const existing = await Recommendation.find({ organizationId, reportingPeriod: targetPeriod }).lean();
+  const existingByCode = new Map(existing.map((e) => [e.code, e]));
 
   const created = [];
   for (const item of scored) {
-    const prevStatus = statusByCode.get(item.code);
-    if (prevStatus && ['accepted', 'in_progress', 'implemented'].includes(prevStatus)) {
-      const updated = await Recommendation.findOneAndUpdate(
-        { organizationId, code: item.code },
-        {
-          ...item,
-          reportingPeriod: targetPeriod,
-        },
-        { new: true }
-      );
-      created.push(updated);
-    } else {
-      const doc = await Recommendation.create({
-        organizationId,
-        ...item,
-        status: 'suggested',
-        reportingPeriod: targetPeriod,
+    const assumptionDetails = Array.isArray(item.assumptionDetails) ? [...item.assumptionDetails] : [];
+    if (defaultsUsed.length > 0) {
+      assumptionDetails.push({
+        parameter: 'Emergency Factor Fallback',
+        unit: 'factorKeys',
+        source: 'TODO_VERIFY',
+        sourceDisplay: `ILLUSTRATIVE_DEFAULTS used: ${defaultsUsed.join(', ')}`,
+        defaultsUsed,
       });
-      created.push(doc);
     }
+    const payload = { ...item, assumptionDetails, reportingPeriod: targetPeriod };
+    const previous = existingByCode.get(item.code);
+    if (previous && previous.status !== 'suggested') {
+      created.push(previous);
+      continue;
+    }
+
+    let doc;
+    try {
+      const identity = { organizationId, reportingPeriod: targetPeriod, code: item.code };
+      if (previous) {
+        doc = await Recommendation.findOneAndUpdate(
+          { ...identity, status: 'suggested' },
+          { $set: { ...payload, organizationId } },
+          { upsert: false, new: true }
+        );
+        if (!doc) doc = await Recommendation.findOne(identity).lean();
+      } else {
+        doc = await Recommendation.create({ ...payload, ...identity, status: 'suggested' });
+      }
+    } catch (err) {
+      if (err?.code === 11000) {
+        doc = await Recommendation.findOne({ organizationId, reportingPeriod: targetPeriod, code: item.code }).lean();
+      } else {
+        throw err;
+      }
+    }
+    if (doc) created.push(doc);
   }
 
   return created.sort((a, b) => b.priorityScore - a.priorityScore);
@@ -166,7 +317,8 @@ async function generateRecommendationsForPeriod(organizationId, period) {
 
 router.post('/generate', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const requestedPeriod = parsePeriodParam(req.body.period);
+    const body = requireObjectBody(req, { allowEmpty: true });
+    const requestedPeriod = parsePeriodParam(body.period);
     const period = requestedPeriod || (await getLatestPeriod(req.organizationId));
     if (!period) return res.json([]);
     const recs = await generateRecommendationsForPeriod(req.organizationId, period);
@@ -179,6 +331,7 @@ router.post('/generate', requireRole('owner', 'manager'), async (req, res, next)
 router.get('/', async (req, res, next) => {
   try {
     const requestedPeriod = parsePeriodParam(req.query.period);
+
     if (requestedPeriod) {
       const hasCalc = await Calculation.findOne({
         organizationId: req.organizationId,
@@ -190,27 +343,18 @@ router.get('/', async (req, res, next) => {
       if (!hasCalc) {
         return res.json([]);
       }
-      let periodRecs = await Recommendation.find({
+      const periodRecs = await Recommendation.find({
         organizationId: req.organizationId,
         reportingPeriod: requestedPeriod,
       })
         .sort({ priorityScore: -1 })
         .lean();
-      if (periodRecs.length === 0) {
-        periodRecs = await generateRecommendationsForPeriod(req.organizationId, requestedPeriod);
-      }
       return res.json(periodRecs);
     }
 
-    let recs = await Recommendation.find({ organizationId: req.organizationId })
+    const recs = await Recommendation.find({ organizationId: req.organizationId })
       .sort({ priorityScore: -1 })
       .lean();
-    if (recs.length === 0) {
-      const latestPeriod = await getLatestPeriod(req.organizationId);
-      if (latestPeriod) {
-        recs = await generateRecommendationsForPeriod(req.organizationId, latestPeriod);
-      }
-    }
     res.json(recs);
   } catch (err) {
     next(err);
@@ -265,7 +409,7 @@ async function getEligibleOptimizationActions(organizationId, targetPeriod = nul
 
 function parseOptimizationParams(body = {}) {
   const mode = body.mode ?? 'max_co2';
-  if (!['max_co2', 'max_npv'].includes(mode)) {
+  if (typeof mode !== 'string' || !['max_co2', 'max_npv'].includes(mode)) {
     return { error: "mode must be 'max_co2' or 'max_npv'" };
   }
 
@@ -273,6 +417,9 @@ function parseOptimizationParams(body = {}) {
   if (body.maxPaybackMonths === null) {
     maxPaybackMonths = null;
   } else if (body.maxPaybackMonths !== undefined && body.maxPaybackMonths !== '') {
+    if (typeof body.maxPaybackMonths === 'boolean' || typeof body.maxPaybackMonths === 'object') {
+      return { error: 'maxPaybackMonths must be a positive number or null' };
+    }
     const parsed = Number(body.maxPaybackMonths);
     if (!Number.isFinite(parsed) || parsed <= 0) {
       return { error: 'maxPaybackMonths must be a positive number or null' };
@@ -282,6 +429,9 @@ function parseOptimizationParams(body = {}) {
 
   let discountRate = 0.10;
   if (body.discountRate !== undefined && body.discountRate !== '') {
+    if (typeof body.discountRate === 'boolean' || typeof body.discountRate === 'object') {
+      return { error: 'discountRate must be between 0 and 1' };
+    }
     const parsed = Number(body.discountRate);
     if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
       return { error: 'discountRate must be between 0 and 1' };
@@ -291,6 +441,9 @@ function parseOptimizationParams(body = {}) {
 
   let horizonYears = 7;
   if (body.horizonYears !== undefined && body.horizonYears !== '') {
+    if (typeof body.horizonYears === 'boolean' || typeof body.horizonYears === 'object') {
+      return { error: 'horizonYears must be an integer between 1 and 50' };
+    }
     const parsed = Number(body.horizonYears);
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
       return { error: 'horizonYears must be an integer between 1 and 50' };
@@ -303,16 +456,18 @@ function parseOptimizationParams(body = {}) {
 
 router.post('/optimize', async (req, res, next) => {
   try {
-    const budget = Number(req.body.budget);
-    if (Number.isNaN(budget) || budget < 0) {
-      return res.status(400).json({ error: 'Valid non-negative budget is required' });
-    }
-    const params = parseOptimizationParams(req.body);
+    const body = requireObjectBody(req);
+    const budget = parseNonNegativeNumber(body.budget, 'budget', {
+      required: true,
+      allowEmpty: true,
+      message: 'Valid non-negative budget is required',
+    });
+    const params = parseOptimizationParams(body);
     if (params.error) {
       return res.status(400).json({ error: params.error });
     }
 
-    const requestedPeriod = req.body.period !== undefined && req.body.period !== '' ? parsePeriodParam(req.body.period) : null;
+    const requestedPeriod = parsePeriodParam(body.period);
     const { actions } = await getEligibleOptimizationActions(req.organizationId, requestedPeriod);
     const opt = await callRecommendationsOptimize({
       budget,
@@ -328,12 +483,13 @@ router.post('/optimize', async (req, res, next) => {
 
 router.post('/frontier', async (req, res, next) => {
   try {
-    const params = parseOptimizationParams(req.body);
+    const body = requireObjectBody(req, { allowEmpty: true });
+    const params = parseOptimizationParams(body);
     if (params.error) {
       return res.status(400).json({ error: params.error });
     }
 
-    const requestedPeriod = req.body.period !== undefined && req.body.period !== '' ? parsePeriodParam(req.body.period) : null;
+    const requestedPeriod = parsePeriodParam(body.period);
     const { actions } = await getEligibleOptimizationActions(req.organizationId, requestedPeriod);
     const frontier = await callRecommendationsFrontier({
       actions,
@@ -351,20 +507,24 @@ router.post('/frontier', async (req, res, next) => {
 
 router.post('/simulate', async (req, res, next) => {
   try {
+    const body = requireObjectBody(req, { allowEmpty: true });
     const {
       period,
       electricityReductionPct = 0,
       dieselReductionPct = 0,
       materialSubstitutionPct = 0,
       solarGenerationKwh = 0,
-    } = req.body;
+    } = body;
+
+    const cleanElecPct = parseNonNegativeNumber(electricityReductionPct, 'electricityReductionPct', { allowEmpty: true }) ?? 0;
+    const cleanDieselPct = parseNonNegativeNumber(dieselReductionPct, 'dieselReductionPct', { allowEmpty: true }) ?? 0;
+    const cleanMatPct = parseNonNegativeNumber(materialSubstitutionPct, 'materialSubstitutionPct', { allowEmpty: true }) ?? 0;
+    const cleanSolarKwh = parseNonNegativeNumber(solarGenerationKwh, 'solarGenerationKwh', { allowEmpty: true }) ?? 0;
 
     const requestedPeriod = parsePeriodParam(period);
     const targetPeriod = requestedPeriod || (await getLatestPeriod(req.organizationId));
-    const [m, factors] = await Promise.all([
-      buildPeriodMetrics(req.organizationId, targetPeriod),
-      getActiveRecommendationFactors(),
-    ]);
+    const m = await buildPeriodMetrics(req.organizationId, targetPeriod);
+    const factors = await getActiveRecommendationFactors(targetPeriod, m.region, m.ledgerFactors);
     const simResult = await callRecommendationsSimulate({
       baselineScope1Kg: m.summary.scope1,
       baselineScope2Kg: m.summary.scope2,
@@ -376,10 +536,10 @@ router.post('/simulate', async (req, res, next) => {
       monthlySteelKg: m.steelKg,
       monthlyMaterialCostInr: m.materialCost,
       unitsProducedMonthly: m.unitsProduced,
-      electricityReductionPct: Number(electricityReductionPct),
-      dieselReductionPct: Number(dieselReductionPct),
-      materialSubstitutionPct: Number(materialSubstitutionPct),
-      solarGenerationKwh: Number(solarGenerationKwh),
+      electricityReductionPct: cleanElecPct,
+      dieselReductionPct: cleanDieselPct,
+      materialSubstitutionPct: cleanMatPct,
+      solarGenerationKwh: cleanSolarKwh,
       factors,
     });
 
@@ -391,7 +551,8 @@ router.post('/simulate', async (req, res, next) => {
 
 router.get('/:id', async (req, res, next) => {
   try {
-    const rec = await Recommendation.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const recommendationId = parseObjectIdParam(req.params.id, 'recommendationId');
+    const rec = await Recommendation.findOne({ _id: recommendationId, organizationId: req.organizationId }).lean();
     if (!rec) return res.status(404).json({ error: 'Recommendation not found' });
     res.json(rec);
   } catch (err) {
@@ -401,39 +562,78 @@ router.get('/:id', async (req, res, next) => {
 
 router.patch('/:id/status', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const { status, actualInvestment, notes } = req.body;
+    const recommendationId = parseObjectIdParam(req.params.id, 'recommendationId');
+    const body = requireObjectBody(req);
+    const { status, actualInvestment, notes } = body;
     const allowed = ['suggested', 'accepted', 'in_progress', 'implemented', 'dismissed'];
-    if (!allowed.includes(status)) {
+    if (typeof status !== 'string' || !allowed.includes(status)) {
       return res.status(400).json({ error: `Invalid status. Allowed: ${allowed.join(', ')}` });
     }
+    const cleanActualInvestment = parseNonNegativeNumber(actualInvestment, 'actualInvestment', {
+      required: false,
+      allowEmpty: true,
+    });
+    const cleanNotes = parseOptionalString(notes, 'notes', { allowNull: true });
+
+    const existingRec = await Recommendation.findOne({
+      _id: recommendationId,
+      organizationId: req.organizationId,
+    }).lean();
+    if (!existingRec) return res.status(404).json({ error: 'Recommendation not found' });
 
     const rec = await Recommendation.findOneAndUpdate(
-      { _id: req.params.id, organizationId: req.organizationId },
+      { _id: recommendationId, organizationId: req.organizationId },
       { status },
       { new: true }
     );
     if (!rec) return res.status(404).json({ error: 'Recommendation not found' });
 
     let investment = null;
-    if (['accepted', 'in_progress', 'implemented'].includes(status)) {
-      const invStatus =
-        status === 'accepted' ? 'planned' : status === 'in_progress' ? 'in_progress' : 'completed';
-      investment = await Investment.findOneAndUpdate(
-        { organizationId: req.organizationId, recommendationId: rec._id },
-        {
+    try {
+      if (['accepted', 'in_progress', 'implemented'].includes(status)) {
+        const invStatus =
+          status === 'accepted' ? 'planned' : status === 'in_progress' ? 'in_progress' : 'completed';
+        const existingInv = await Investment.findOne({
           organizationId: req.organizationId,
           recommendationId: rec._id,
-          title: rec.title,
-          status: invStatus,
-          estimatedInvestment: rec.estimatedInvestment,
-          actualInvestment: actualInvestment !== undefined ? Number(actualInvestment) : rec.estimatedInvestment,
-          expectedAnnualSavings: rec.annualCostSavings,
-          expectedAnnualReductionKg: rec.annualEmissionReduction,
-          implementationDate: status === 'implemented' ? new Date() : null,
-          notes: notes || '',
-        },
-        { upsert: true, new: true }
-      );
+        }).lean();
+        const resolvedActual =
+          cleanActualInvestment !== undefined
+            ? cleanActualInvestment
+            : existingInv?.actualInvestment ?? 0;
+        const resolvedNotes =
+          cleanNotes !== undefined ? (cleanNotes ?? '') : existingInv?.notes ?? '';
+        investment = await Investment.findOneAndUpdate(
+          { organizationId: req.organizationId, recommendationId: rec._id },
+          {
+            $set: {
+              organizationId: req.organizationId,
+              recommendationId: rec._id,
+              title: rec.title,
+              status: invStatus,
+              estimatedInvestment: rec.estimatedInvestment,
+              actualInvestment: resolvedActual,
+              expectedAnnualSavings: rec.annualCostSavings,
+              expectedAnnualReductionKg: rec.annualEmissionReduction,
+              implementationDate: status === 'implemented' ? existingInv?.implementationDate || new Date() : null,
+              notes: resolvedNotes,
+            },
+          },
+          { upsert: true, new: true }
+        );
+      } else if (status === 'dismissed') {
+        investment = await Investment.findOneAndUpdate(
+          { organizationId: req.organizationId, recommendationId: rec._id },
+          { $set: { status: 'cancelled' } },
+          { new: true }
+        );
+      }
+    } catch (invErr) {
+      await Recommendation.findOneAndUpdate(
+        { _id: req.params.id, organizationId: req.organizationId },
+        { $set: { status: existingRec.status } }
+      ).catch(() => {});
+      throw invErr;
     }
 
     await logAudit({

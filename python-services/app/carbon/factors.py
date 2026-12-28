@@ -47,7 +47,7 @@ CONVERSION_TABLE: Dict[Tuple[str, str], float] = {
 # Allowed units per activity type to catch incompatible inputs early
 COMPATIBLE_UNITS: Dict[str, set] = {
     "electricity": {"kWh", "MWh"},
-    "fuel": {"litre", "kL", "kg", "tonne", "m3"},
+    "fuel": {"litre", "kL", "kg", "g", "tonne", "m3"},
     "purchased_material": {"kg", "g", "tonne"},
 }
 

@@ -1,16 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, CheckCircle2, Clock, AlertTriangle } from 'lucide-react';
+import { FileText, CheckCircle2, Clock, AlertTriangle, RefreshCw } from 'lucide-react';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 export default function Documents() {
+  const { user } = useAuth();
+  const canConfirm = user?.role === 'owner' || user?.role === 'manager';
   const [docs, setDocs] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [retryingId, setRetryingId] = useState(null);
+  const [banner, setBanner] = useState(null);
 
   const load = async () => {
     setLoading(true);
     try {
       const { data } = await api.get('/documents');
       setDocs(data);
+    } catch {
+      setBanner({ type: 'error', text: 'Documents unavailable. Please retry.' });
     } finally {
       setLoading(false);
     }
@@ -19,6 +26,27 @@ export default function Documents() {
   useEffect(() => {
     load();
   }, []);
+
+  const handleRetryConfirm = async (doc) => {
+    if (!doc?.pendingConfirmation) return;
+    setRetryingId(doc._id);
+    setBanner(null);
+    try {
+      await api.patch(`/documents/${doc._id}/confirm`, doc.pendingConfirmation);
+      setBanner({
+        type: 'success',
+        text: `Confirmation completed for ${doc.file?.originalName || 'document'} and added to the ledger.`,
+      });
+      await load();
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err.response?.data?.error || 'Could not complete confirmation retry',
+      });
+    } finally {
+      setRetryingId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -29,9 +57,22 @@ export default function Documents() {
         </p>
       </div>
 
+      {banner && (
+        <div
+          className={`px-4 py-3 rounded-xl text-sm border ${
+            banner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {banner.text}
+          {banner.type === 'error' && <button type="button" className="ml-3 underline" onClick={load}>Reload documents</button>}
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
+          <table className="w-full min-w-[620px] text-left text-sm">
             <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b border-slate-200">
               <tr>
                 <th className="px-4 py-3">File Name</th>
@@ -93,7 +134,27 @@ export default function Documents() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      {d.verificationStatus === 'verified' ? (
+                      {d.confirmationIncomplete || d.confirmationStatus === 'incomplete' ? (
+                        <div className="space-y-1.5">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-800">
+                            <AlertTriangle className="w-3 h-3" /> Confirmation Incomplete
+                          </span>
+                          <div className="text-[11px] text-amber-700">
+                            Ledger posting did not finish.
+                          </div>
+                          {canConfirm && d.pendingConfirmation && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetryConfirm(d)}
+                              disabled={retryingId === d._id}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-60"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${retryingId === d._id ? 'animate-spin' : ''}`} />
+                              {retryingId === d._id ? 'Retrying...' : 'Retry Confirmation'}
+                            </button>
+                          )}
+                        </div>
+                      ) : d.verificationStatus === 'verified' ? (
                         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">
                           <CheckCircle2 className="w-3 h-3" /> Confirmed
                         </span>

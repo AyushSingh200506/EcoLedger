@@ -1,21 +1,37 @@
 const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const express = require('express');
 
 const PassportLink = require('../models/PassportLink');
 const Report = require('../models/Report');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
+const { hashShareToken, findPassportLinkByToken } = require('../services/passportToken');
 const { getLatestPeriod } = require('../services/calculationService');
 const { buildPassportData, generateCarbonReportPdf, NOT_VERIFIED_NOTICE, ROADMAP_DISCLAIMER } = require('../services/reportService');
-const { parsePeriodParam } = require('../utils/validation');
+const {
+  parsePeriodParam,
+  parseObjectIdParam,
+  parseShareTokenParam,
+  parseOptionalBooleanQuery,
+  requireObjectBody,
+} = require('../utils/validation');
 
 const router = express.Router();
 router.use(authenticate);
 
+function serializePublicReport(report) {
+  if (!report) return report;
+  const obj = typeof report.toObject === 'function' ? report.toObject() : { ...report };
+  delete obj.filePath;
+  return obj;
+}
+
 router.post('/generate', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const requestedPeriod = parsePeriodParam(req.body.period);
+    const body = requireObjectBody(req, { allowEmpty: true });
+    const requestedPeriod = parsePeriodParam(body.period);
     const period = requestedPeriod || (await getLatestPeriod(req.organizationId));
     if (!period) {
       return res.status(400).json({ error: 'No reporting period provided and no verified activities found' });
@@ -35,8 +51,14 @@ router.post('/generate', requireRole('owner', 'manager'), async (req, res, next)
       details: { period },
     });
 
-    res.status(201).json(report);
+    res.status(201).json(serializePublicReport(report));
   } catch (err) {
+    if (err.code === 'REPORT_PUBLICATION_RECOVERY_REQUIRED') {
+      return res.status(503).json({
+        error: 'Report publication needs recovery. Review the report before retrying.',
+        recoveryRequired: true, reportId: err.reportId,
+      });
+    }
     next(err);
   }
 });
@@ -48,9 +70,11 @@ router.get('/preview', async (req, res, next) => {
     if (!period) {
       return res.status(404).json({ error: 'No reporting period provided and no verified activities found' });
     }
+    const canWrite = ['owner', 'manager'].includes(req.user?.role);
     const data = await buildPassportData({
       organizationId: req.organizationId,
       period,
+      skipAutoRetry: !canWrite,
     });
     res.json({
       title: 'Supplier Carbon Passport',
@@ -58,6 +82,7 @@ router.get('/preview', async (req, res, next) => {
       organizationName: data.org.name,
       industry: data.org.industry,
       companySize: data.org.companySize,
+      reportingRegion: data.reportingRegion,
       reportingPeriod: data.targetPeriod,
       summary: {
         ...data.summary,
@@ -68,7 +93,9 @@ router.get('/preview', async (req, res, next) => {
       factorSnapshots: data.factorSnapshots,
       hasIllustrativeFactor: data.hasIllustrativeFactor,
       hasUnverifiedFactors: data.hasUnverifiedFactors,
+      hasGeographicProxies: data.hasGeographicProxies,
       ukSecondaryFactors: data.ukSecondaryFactors,
+      geographicProxyFactors: data.geographicProxyFactors,
       evidenceDocuments: data.evidenceDocuments,
       activityRows: data.activityRows,
       dataQuality: data.dataQuality,
@@ -86,7 +113,8 @@ router.get('/preview', async (req, res, next) => {
 
 router.get('/', async (req, res, next) => {
   try {
-    const includeSuperseded = req.query.includeSuperseded === 'true';
+    const includeSuperseded =
+      parseOptionalBooleanQuery(req.query.includeSuperseded, 'includeSuperseded') === true;
     const filter = includeSuperseded
       ? { organizationId: req.organizationId }
       : { organizationId: req.organizationId, status: { $ne: 'superseded' } };
@@ -96,11 +124,14 @@ router.get('/', async (req, res, next) => {
       .lean();
 
     const normalized = rawReports
-      .map((r) => ({
-        ...r,
-        status: r.status || 'active',
-        generatedAt: r.generatedAt || r.createdAt || null,
-      }))
+      .map((r) => {
+        const publicReport = serializePublicReport(r);
+        return {
+          ...publicReport,
+          status: publicReport.status || 'active',
+          generatedAt: publicReport.generatedAt || publicReport.createdAt || null,
+        };
+      })
       .sort((a, b) => {
         const ta = a.generatedAt ? new Date(a.generatedAt).getTime() : 0;
         const tb = b.generatedAt ? new Date(b.generatedAt).getTime() : 0;
@@ -127,9 +158,10 @@ router.get('/', async (req, res, next) => {
 
 router.get('/:id', async (req, res, next) => {
   try {
-    const report = await Report.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const reportId = parseObjectIdParam(req.params.id, 'reportId');
+    const report = await Report.findOne({ _id: reportId, organizationId: req.organizationId }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
-    res.json(report);
+    res.json(serializePublicReport(report));
   } catch (err) {
     next(err);
   }
@@ -137,14 +169,22 @@ router.get('/:id', async (req, res, next) => {
 
 router.get('/:id/download', async (req, res, next) => {
   try {
-    const report = await Report.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const reportId = parseObjectIdParam(req.params.id, 'reportId');
+    const report = await Report.findOne({ _id: reportId, organizationId: req.organizationId }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
-    if (!fs.existsSync(report.filePath)) {
+    const resolvedFilePath = report.filePath ? path.resolve(String(report.filePath)) : '';
+    if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
       return res.status(404).json({ error: 'Report PDF file not found on disk' });
     }
     res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename="Supplier-Carbon-Passport-${report.reportingPeriod}.pdf"`);
-    fs.createReadStream(report.filePath).pipe(res);
+    const readStream = fs.createReadStream(resolvedFilePath);
+    readStream.on('error', (streamErr) => {
+      if (!res.headersSent) next(streamErr);
+      else res.destroy(streamErr);
+    });
+    readStream.pipe(res);
   } catch (err) {
     next(err);
   }
@@ -152,13 +192,18 @@ router.get('/:id/download', async (req, res, next) => {
 
 router.post('/:id/share', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const report = await Report.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const reportId = parseObjectIdParam(req.params.id, 'reportId');
+    requireObjectBody(req, { allowEmpty: true });
+    const report = await Report.findOne({ _id: reportId, organizationId: req.organizationId }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
+    if (report.status === 'superseded') {
+      return res.status(409).json({ error: 'Cannot create a share link for a superseded report' });
+    }
 
-    const token = crypto.randomBytes(24).toString('hex');
+    const rawToken = crypto.randomBytes(24).toString('hex');
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
     const link = await PassportLink.create({
-      token,
+      token: hashShareToken(rawToken),
       organizationId: req.organizationId,
       reportId: report._id,
       reportingPeriod: report.reportingPeriod,
@@ -176,29 +221,31 @@ router.post('/:id/share', requireRole('owner', 'manager'), async (req, res, next
     });
 
     res.status(201).json({
-      token: link.token,
+      token: rawToken,
       reportId: report._id,
       reportingPeriod: report.reportingPeriod,
       expiresAt: link.expiresAt,
-      sharePath: `/passport/${link.token}`,
+      sharePath: `/passport/${rawToken}`,
     });
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/:id/shares', async (req, res, next) => {
+router.get('/:id/shares', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const report = await Report.findOne({ _id: req.params.id, organizationId: req.organizationId }).lean();
+    const reportId = parseObjectIdParam(req.params.id, 'reportId');
+    const report = await Report.findOne({ _id: reportId, organizationId: req.organizationId }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
 
     const links = await PassportLink.find({
       reportId: report._id,
       organizationId: req.organizationId,
     })
+      .select('-token')
       .sort({ createdAt: -1 })
       .lean();
-    res.json(links);
+    res.json(links.map(({ token, ...safeLink }) => safeLink));
   } catch (err) {
     next(err);
   }
@@ -206,11 +253,16 @@ router.get('/:id/shares', async (req, res, next) => {
 
 router.delete('/:id/share/:token', requireRole('owner', 'manager'), async (req, res, next) => {
   try {
-    const link = await PassportLink.findOne({
-      reportId: req.params.id,
+    const reportId = parseObjectIdParam(req.params.id, 'reportId');
+    const tokenParam = parseShareTokenParam(req.params.token, 'token');
+    const baseScope = {
+      reportId,
       organizationId: req.organizationId,
-      token: req.params.token,
-    });
+    };
+    let link = await findPassportLinkByToken(PassportLink, tokenParam, baseScope);
+    if (!link && /^[a-f0-9]{24}$/i.test(tokenParam)) {
+      link = await PassportLink.findOne({ ...baseScope, _id: tokenParam });
+    }
     if (!link) return res.status(404).json({ error: 'Share link not found' });
 
     link.revokedAt = new Date();
@@ -222,10 +274,10 @@ router.delete('/:id/share/:token', requireRole('owner', 'manager'), async (req, 
       action: 'PASSPORT_SHARE_REVOKED',
       entityType: 'PassportLink',
       entityId: link._id,
-      details: { reportId: req.params.id },
+      details: { reportId },
     });
 
-    res.json({ message: 'Share link revoked', token: link.token, revokedAt: link.revokedAt });
+    res.json({ message: 'Share link revoked', id: link._id, revokedAt: link.revokedAt });
   } catch (err) {
     next(err);
   }

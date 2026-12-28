@@ -1,0 +1,2222 @@
+{
+  "node": "v24.10.0",
+  "python": "3.14.3",
+  "pytest": "9.2.0",
+  "sha256": {
+    "backend/nodemon.json": "e51c1ff8d31dafadac08966f7441c75a20f048f8926e81e6fb4e6507d9476eaf",
+    "backend/package.json": "65cd331e451958c9c019d815689817d294041ab82c09f172df16ad8891b50d9f",
+    "backend/scripts/dbCheck.js": "47862c7c3ff74aa438e1e08ee0eb28bb5c26510875ef3db25bc499c814ea2dc7",
+    "backend/src/app.js": "42ef687809e368fed2ab13fa6e0dfdbbbfa2c1f4e4744c2ea0f7bf123f33d53c",
+    "backend/src/config/createModel.js": "105a31d1a9bcc3c2dc22eb8696c1a724435bb9e9a299e6a2be13a3bd1dfb6c90",
+    "backend/src/config/db.js": "9cd32be1327bccf0bc61619c342dc818f4b659df31dd46753d8f0a4eb1bccf35",
+    "backend/src/config/localModel.js": "09f8456c1acb5a1df0b2424b76a3bf0d860e15f7f606114e2f66e5bae43b2b58",
+    "backend/src/config/secrets.js": "90ad54f9fefd8367afa2f7919e0d9686660a1bc23f12d978d28e93ea5eb30614",
+    "backend/src/middleware/auth.js": "0637fc1aabe502307a9cd000daaca8e7a5c905ded2f12d2af23ae92376faa2cc",
+    "backend/src/models/Activity.js": "4c11e62099094515a71d2369bae97de7f3daf6b7cea1e8864f409ab42d38010b",
+    "backend/src/models/AuditLog.js": "0ecd9b4b9cb756ad1e5df275cfa87f2107cc06433be9ebb4701c5de925ddd988",
+    "backend/src/models/Calculation.js": "300860f5f6ee9b877530c672c54a66dd6552df0368ed22de1a7b6e4bd63eb117",
+    "backend/src/models/Document.js": "fc9494edc27f561d3d04fdab2e1fc528e7396957de17d74b1442d65ba3e3e509",
+    "backend/src/models/EmissionFactor.js": "e0588230b0c482e38c73c7b31acc391ef0ada051af865dccebd6f9443499474d",
+    "backend/src/models/Investment.js": "3901001ed881e3abb818a7b10081b369869342edac6a5c1467c7faab07cc4620",
+    "backend/src/models/Organization.js": "92a6058ab41176fe2db5a3f5d2da723ac6cc4624e67ff4ae2dc74da55c0d8593",
+    "backend/src/models/PassportLink.js": "a6f7d48ecaa4404589e6538b3714b0749419b0c6a7955a59150e4029a7ca7f2b",
+    "backend/src/models/Recommendation.js": "a15aa5a192b33ef66854e570a424328568317e878f3be4d23b0c34f0b8fd7ec6",
+    "backend/src/models/Report.js": "51e079766767be34218bf504cc2d586e69c3e01ddf801ff59357462655032c43",
+    "backend/src/models/User.js": "c5a8cad3fff236868671b8210f109d8d56cd9a19e0ea8d16c71050fa49602160",
+    "backend/src/routes/activities.js": "89e1694c4f090334cd23c3cffbf2e4823ac67f4ecb86f110a3361187896b1799",
+    "backend/src/routes/auth.js": "724b0d0916975f0ada7359ef70e1309752d315d5a636d1b28e889d7e0199786e",
+    "backend/src/routes/calculations.js": "72adb33af5aa899f9afb31cb2b1d7dd5ad1a3e348e0c3aec0b8cec2810314b0d",
+    "backend/src/routes/documents.js": "009f5324262fe3cdcab0c38f5d29ed8f664bb766755ba8a4010507ed1d2bc8a4",
+    "backend/src/routes/organizations.js": "7e20451b4c052209a2f7d4b431dde6f8105c05dfd8bda8b5182fab5d94385530",
+    "backend/src/routes/passport.js": "137dbcc6673b93726933f09be2eee8c6d5c53f3e86388c81df4d74570659d987",
+    "backend/src/routes/recommendations.js": "91e678038d0840be976e6b09b61088a2c04799ce47e7be3da1fb0c31b13f57e7",
+    "backend/src/routes/reports.js": "7b6796c283ee8769d4b42c337fd7b87eeab33b65f0a436a369c5511f3a423851",
+    "backend/src/server.js": "2bcef42914dd3ee25894792f9cc116b0f65747d6f7bc5643fe6a4891a587c91d",
+    "backend/src/services/auditService.js": "f98993cedfbb8969254c1a04f18fbb214159558637654c85d446c9ff13bbd5f3",
+    "backend/src/services/calculationService.js": "2662cbb4d421faf06bff5626a9198ab713ec60b14676118392174d7d44ec7b9f",
+    "backend/src/services/pythonClient.js": "64227eaa63026bbc60095c5530ac4aaa910a11e831b0ad96957eb2a1f641f19e",
+    "backend/src/services/reportService.js": "0895c98b7edba918c19c55003b419c01826a759f29b0a959ade0b17dca51da78",
+    "backend/src/services/seedService.js": "41779e35a66a66606ec4aad6bfdff133c80b5729b5dec98dfb0c3728825d124e",
+    "backend/src/utils/validation.js": "c3101c12c934dbada069bf3dd3830cb5d264d9856225083f88e81dc4a4a7e34f",
+    "backend/tests/api.test.js": "c4217f79ba64fed784fba1b5da33f54f3112342079127629938b152ac035f5f1",
+    "backend/tests/flow.test.js": "f621eca3b5a161515cf77e39ab718d656916d0233fe04cff2520bfe3219fe380",
+    "backend/tests/mongo.test.js": "9e6ad9ed2d58773eec599310da14161a1a73e1bda6141e155821edbd96fa5a68",
+    "backend/tests/phase1-local.test.js": "11e6ed9cbbcf510213e6f53c05ea86540ac16d3f08375542d14e845b32da95c0",
+    "backend/tests/phase1.test.js": "87274150f0fddc914aa99eb0a5e6ed1eec0c8546a44e12f523f32a9621fcd256",
+    "backend/tests/support/auditStack.js": "13ec2dc6054e23167ad235cf6aae19b1790a8c4e1d926875d83a21f0ff06f9f6",
+    "docs/FACTOR_AUDIT.md": "b4c061d62d8e7f6d96ba508d1d63a5e205958fe065cd25f6c3700d2791fa55de",
+    "frontend/src/App.jsx": "3c5b0c3b1089d2e4e3dcf68954b54a890011298757a9310b5998c368d5029587",
+    "frontend/src/components/EmissionFactorVerificationBox.jsx": "82fdfa9368308e481c8e011d4f308f809345661094cbeea77f88ca3a516afe6f",
+    "frontend/src/components/Layout.jsx": "8bf8a6d56173447675698caf5b989963c141b08c3694e1bd6c34245ca83221b6",
+    "frontend/src/components/ScopeBadge.jsx": "264ae2e5805a5537710015e0625b3d0fddda926bc6d46e98fbb0cbe866ff7186",
+    "frontend/src/components/TransparencyDisclosuresBox.jsx": "90075b6aa823ae1a1d04a1adfa0b3bdcf9037d1ba6bcda678d4aa6a7e93ad0c1",
+    "frontend/src/context/AuthContext.jsx": "97124fbb19300205a1488b08df22d72b7d8ab60ec89cd07cbdbdab11ab3cef10",
+    "frontend/src/index.css": "0b14769fb5e69240402d6f3253188adb54aeda2f5443d1f678d11722310352e3",
+    "frontend/src/main.jsx": "452fa8f08fd11395e474aba40826105ee1d078f1d278203de2b58d6545f82351",
+    "frontend/src/pages/Activities.jsx": "e77b4855d46f4b7e97207c4c62de893d71db5350052557f9209b428124e2adf2",
+    "frontend/src/pages/Analytics.jsx": "43a47e9d8afa42f1c764864d31c6701a306fcfc2cabf2b92ca183a524238a45c",
+    "frontend/src/pages/CompanyProfile.jsx": "1bb60008bc70fba791021b4301537be58177dcd8fefe80455925751d52a48161",
+    "frontend/src/pages/Dashboard.jsx": "3c292b9712fba4b04fa04ce416376554b8a56b1bd0b67c64930a2e36e8b4a747",
+    "frontend/src/pages/Documents.jsx": "0a6682f4067bbdf359d29010fa7afc242c8af5857dd02d3d6951ba42d6735ed4",
+    "frontend/src/pages/Login.jsx": "77ca81dd7e44aebb0ead7f18ec3ed332d4ee16c8ba2701b5cbb5a79744b182be",
+    "frontend/src/pages/Passport.jsx": "041a6af90f871937cf30818b33e4187ade3675e6de7203f05582512da578dfe5",
+    "frontend/src/pages/Recommendations.jsx": "7c9282f97167bb76392d93cb6e04e5dcaec797da61de440042a51bbd93c7411a",
+    "frontend/src/pages/Register.jsx": "85b081c21352d3aea2fa7c55d5ac2ac41956910385e6679cfb2f96a3473d0719",
+    "frontend/src/pages/Reports.jsx": "97ec8b488519ca85702295f599ec6258ccec2155a6fcb18c1d7e623cb2f54a74",
+    "frontend/src/pages/Simulator.jsx": "8587710c6a2fb04df59f58c82069392a904727bffe521f333562c45dc2095b33",
+    "frontend/src/services/api.js": "7d8fbf9d93a3c86fb21a7650ccc862cbeccc6cd84876182b6077fd7edf48ca24",
+    "frontend/src/utils/factorLabels.js": "badf6f8eae5c9f00507a14112dea3851578c7c8f004efb0b330d05ab954c04d9",
+    "frontend/tests/phase1.test.cjs": "bcf2ca43420cafbc6f3c55f4305af0a4b5e5b780e5ddb63de800872c6d74f7b4",
+    "python-services/app/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/api/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/api/internal.py": "d7808180018267f87da82e42f152a0da0d8302f518c9f83ff315b2823835c306",
+    "python-services/app/carbon/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/carbon/aggregator.py": "ef8d9a45a7dcbfc33b03de3cb9665a9fc9e4305d737a1c492c7f544ed09c216b",
+    "python-services/app/carbon/calculator.py": "59dbcd478b820e052145920f0db0a68cf0df4d6e0bff9e2115b05682ebfcf618",
+    "python-services/app/carbon/factors.py": "947e103db2b9fd8898b80e1dbb9bfb4f167257ff4cf814941758e3e7ba83e52f",
+    "python-services/app/extraction/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/extraction/structurer.py": "b3f71cb6534644d1a1fddc06773357b89ec34c616788174b17be058a19e9ddeb",
+    "python-services/app/main.py": "808483fab0273c6f2545b48afca8aa60f46890625c001cba5dc6c70e74abcf6d",
+    "python-services/app/ocr/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/ocr/extractor.py": "c3785d998be11b60647306414309e44b0b519d8159fa329b8979ca20aa65594f",
+    "python-services/app/recommendations/__init__.py": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6",
+    "python-services/app/recommendations/defaults.py": "18f556888db951329e35b9107494307b5a993a58f612dae03dc617c6ae1c5053",
+    "python-services/app/recommendations/measures.py": "41022f31b40d01cdff91d4acee41a5880df932d31643e750362b2d5b57ffa5fb",
+    "python-services/app/recommendations/optimizer.py": "2963187ccb032a5e6d5b9da4785c93746dd06957f145e0f99c8ade756566d562",
+    "python-services/app/recommendations/rules.py": "b2ed1777713c76919b4dd0bbc9902e603333adc30ab0476129bf938b1d9caa0d",
+    "python-services/app/recommendations/scoring.py": "e4d2fa3d57ab5f6a84912e67ce5e6f6e1ef0e68fc25b54eb137dade55813b0a8",
+    "python-services/app/recommendations/uncertainty.py": "68091f7862fad5b4d606dadd717aafb3d3e384827226f3a6bc3e4b8700c5dce9",
+    "python-services/tests/test_audit_regressions.py": "ac7b7d9c32a49800715c4ff6d475bfde37acd271bf44aa667717e6a66b553afa",
+    "python-services/tests/test_ecoledger_python.py": "deff9e84661ab4f360c89b4e32aad52b1fe160da279ed72eef7707ac50f74448",
+    "scripts/phase20/acceptance.json": "a86945f9e882ff60ccf8e7c636cc4fd5ba175eba0c7f393151e1791c9f08eeb8",
+    "scripts/phase20/backend.cjs": "4d0fdee5bc2e4878d85086b9fcde0da61934d959cfcaa7a0633d2286de1de3ae",
+    "scripts/phase20/criteria.py": "97e04a519173d63608214773ec67505435d321b1a27016e2bcdf3c2650c808a1",
+    "scripts/phase20/decisions.json": "53445efccee05110724c86312c6e1d969a745c0664c50110b154bd8616a0246e",
+    "scripts/phase20/python_run.py": "2429f80a572c299c325b609b5820afe90f65448ea2e6fba049d2eb700dcfcbfb",
+    "scripts/phase20/register.cjs": "1a607874898a1a1635ec9932c063bc9c27f83ebb312215f6727a498ccbf39282",
+    "scripts/phase20/reporter.cjs": "304e2b03e50c21725f09553bb39addedbdb912688ef1f4ba415d416117b19216",
+    "scripts/phase20/run.py": "71199d8740a4945c89e9d5690d3a6a977d8b797ce6413ad55f6a5ec15c0c837f",
+    "seed/emission-factors.json": "3fe405c4118634b4a6f964ab216f6b37dce288c7b82cdc99b4e939c296065325",
+    "seed/measures.json": "5ad2050714be3daebc6693cc337a96a8953e0052dee9df7a63bf4d3e0b4c906b",
+    "seed/sample_invoices/diesel_invoice_nov2026.pdf": "d5fb8bfd962a85d710840271b083994fbd258a8f2951788498328af1eb93093d",
+    "seed/sample_invoices/electricity_bill_nov2026.pdf": "8f3df4c52111e3c19489ac7147c26b66fa8a981cac5956c376b72fb154214bdd",
+    "seed/sample_invoices/steel_invoice_nov2026.pdf": "b949d2aa46e43e1a00d804e19a9524109110dca33253f553005b48473b1fc018",
+    "start-dev.ps1": "9376f21d7a45af8f6cc203d641b3ae1bbadaa57bf3e6f39224c49e4f14c57105"
+  },
+  "suites": {
+    "backend": {
+      "results": [
+        {
+          "name": "registers two companies and strictly isolates their data",
+          "status": "passed"
+        },
+        {
+          "name": "loads reference emission factors",
+          "status": "passed"
+        },
+        {
+          "name": "Problem A: seeds November with 1785 kg only, completes to 8602.31 kg, and uses dynamic latest period",
+          "status": "passed"
+        },
+        {
+          "name": "Factor Versioning: seedEmissionFactors supersedes changed factors and preserves old versions",
+          "status": "passed"
+        },
+        {
+          "name": "Problem B: rejects incompatible units at POST/PUT and surfaces excluded records in summary and PDF disclosures",
+          "status": "passed"
+        },
+        {
+          "name": "Problem C & D: sums production across distinct periods when period is undefined and surfaces productionSource",
+          "status": "passed"
+        },
+        {
+          "name": "Portfolio Optimizer API: excludes implemented/in_progress/dismissed/older period and validates params",
+          "status": "passed"
+        },
+        {
+          "name": "What-if Simulator API: forwards monthlySteelKg from verified activities",
+          "status": "passed"
+        },
+        {
+          "name": "Supplier Carbon Passport PDF: contains required sections, source names, excluded records, footer, isolation, and share tokens",
+          "status": "passed"
+        },
+        {
+          "name": "Security Hardening: secrets startup, DEMO_MODE gate, weak passwords, query injection, refresh rotation, upload rules, and rate limit",
+          "status": "passed"
+        },
+        {
+          "name": "Python Client Resilience: returns 503 without leaking X-Internal-Secret in logs and exposes /api/v1/health",
+          "status": "passed"
+        },
+        {
+          "name": "Resilience: demo seed with Python down gives 1785 kg, activity pending_calculation retries on recovery, and recalculatePeriod is idempotent",
+          "status": "passed"
+        },
+        {
+          "name": "Stale session returns 401 after DB reset, dashboard/activities flag TODO_VERIFY, and start-dev/nodemon checks pass",
+          "status": "passed"
+        },
+        {
+          "name": "Factor Audit & Transparency: verified vs TODO_VERIFY flags, unit conversions, mixed scopes, and FACTOR_AUDIT.md",
+          "status": "passed"
+        },
+        {
+          "name": "Implementation Consistency: FACTOR_AUDIT matches seed/emission-factors.json, UK secondary labels, and consistent per-activity unverified flagging",
+          "status": "passed"
+        },
+        {
+          "name": "Passport PDF layout, dates, and buyer wording: <= 3 pages for 5 records + 5 roadmap items, April dates, and confirmed-by-user wording",
+          "status": "passed"
+        },
+        {
+          "name": "Period defaults and empty-period scoping: auth returns latestPeriod and empty period returns [] recommendations",
+          "status": "passed"
+        },
+        {
+          "name": "Startup seed idempotency: running seedDatabase twice leaves every factor version unchanged",
+          "status": "passed"
+        },
+        {
+          "name": "full invoice flow: demo 1785 kg -> upload/process/confirm 3 sample PDFs -> 8602.31 kg -> duplicate blocked with 409",
+          "status": "passed"
+        },
+        {
+          "name": "silent-drop regression: rejects incompatible diesel kWh entry and surfaces rejectedCount in summary",
+          "status": "passed"
+        },
+        {
+          "name": "all-period intensity regression: divides total emissions across two periods by summed units",
+          "status": "passed"
+        },
+        {
+          "name": "lifecycle regression: implemented and dismissed actions and older periods are excluded from /optimize",
+          "status": "passed"
+        },
+        {
+          "name": "end-to-end functional audit: auth/org isolation, document reject & replay guard, CRUD, annual totals, evidence & UK proxy warnings",
+          "status": "passed"
+        },
+        {
+          "name": "connectDB fails cleanly without printing URI/password and server refuses to start on bad MONGODB_URI",
+          "status": "passed"
+        },
+        {
+          "name": "seeding is idempotent on MongoDB and creates unique/query indexes",
+          "status": "passed"
+        },
+        {
+          "name": "end-to-end API, ObjectIds, dates, duplicate checks, and Passport/PDF work on MongoDB",
+          "status": "passed"
+        },
+        {
+          "name": "dbCheck script connects with MONGODB_URI, prints user and org counts, and prints no secrets",
+          "status": "passed"
+        },
+        {
+          "name": "H1 a corrupt local store cannot silently initialize an empty ledger",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Missing expected exception.",
+          "actual": "undefined",
+          "expected": "undefined",
+          "id": "H1",
+          "group": "A"
+        },
+        {
+          "name": "H2 failed local persistence propagates to the caller",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Missing expected exception.",
+          "actual": "undefined",
+          "expected": "undefined",
+          "id": "H2",
+          "group": "A"
+        },
+        {
+          "name": "H3 local user email uniqueness matches the MongoDB index",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Missing expected rejection.",
+          "actual": "undefined",
+          "expected": "undefined",
+          "id": "H3",
+          "group": "A"
+        },
+        {
+          "name": "H4 local activity validation rejects negative expenditure",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Missing expected rejection.",
+          "actual": "undefined",
+          "expected": "undefined",
+          "id": "H4",
+          "group": "A"
+        },
+        {
+          "name": "H5 unsupported query operators cannot silently include unmatched rows",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1",
+          "expected": "0",
+          "id": "H5",
+          "group": "A"
+        },
+        {
+          "name": "H6 independent changes from two local readers survive or raise a conflict",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1",
+          "expected": "2",
+          "id": "H6",
+          "group": "A"
+        },
+        {
+          "name": "control1 control: Express, FastAPI, MongoDB and PDFKit agree on a 3 MWh ledger",
+          "status": "passed",
+          "id": "control1",
+          "group": "control"
+        },
+        {
+          "name": "control2 control: a different organization cannot retrieve an activity",
+          "status": "passed",
+          "id": "control2",
+          "group": "control"
+        },
+        {
+          "name": "H7 API rejects impossible reporting period 2026-00",
+          "status": "failed",
+          "error": "Error",
+          "message": "expected 400 \"Bad Request\", got 201 \"Created\"",
+          "id": "H7",
+          "group": "A"
+        },
+        {
+          "name": "H8 API rejects impossible reporting period 2026-13",
+          "status": "failed",
+          "error": "Error",
+          "message": "expected 400 \"Bad Request\", got 201 \"Created\"",
+          "id": "H8",
+          "group": "A"
+        },
+        {
+          "name": "H9 registration preserves explicitly zero capacity",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1000",
+          "expected": "0",
+          "id": "H9",
+          "group": "A"
+        },
+        {
+          "name": "H10 reported zero output cannot be replaced by rated capacity",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[5000,0.405]",
+          "expected": "[0,null]",
+          "id": "H10",
+          "group": "A"
+        },
+        {
+          "name": "H11 petrol vehicle entries use mobile combustion",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"stationary_combustion\"",
+          "expected": "\"mobile_combustion\"",
+          "id": "H11",
+          "group": "A"
+        },
+        {
+          "name": "H12 diesel mass is rejected before entering the verified ledger",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Rejected diesel mass still drives litre-based savings",
+          "actual": "false",
+          "expected": "true",
+          "id": "H12",
+          "group": "B",
+          "criterion": "Reject incompatible diesel mass or exclude it from both inventory and litre-based recommendations"
+        },
+        {
+          "name": "H13 small purchases in grams cannot trigger a 500 kg steel measure",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"RECYCLED_STEEL_SOURCING\",\"MATERIAL_WASTE_REDUCTION\"]",
+          "expected": "[]",
+          "id": "H13",
+          "group": "A"
+        },
+        {
+          "name": "H14 rejected_invalid_input cannot contribute to estimated diesel savings",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "H14",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H15 pending_calculation cannot contribute to estimated diesel savings",
+          "status": "skipped",
+          "id": "H15",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H16 incomplete_missing_factor cannot contribute to estimated diesel savings",
+          "status": "skipped",
+          "id": "H16",
+          "group": "D"
+        },
+        {
+          "name": "H17 changing non-steel spend leaves steel substitution savings unchanged",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "4000",
+          "expected": "200",
+          "id": "H17",
+          "group": "A"
+        },
+        {
+          "name": "H18 historical recommendations use the same period factor as the ledger",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1822.5",
+          "expected": "1350",
+          "id": "H18",
+          "group": "A"
+        },
+        {
+          "name": "H19 generation preserves previous month suggested records",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "undefined",
+          "expected": "\"2026-10\"",
+          "id": "H19",
+          "group": "A"
+        },
+        {
+          "name": "H20 generation preserves previous month dismissed records",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "undefined",
+          "expected": "\"2026-10\"",
+          "id": "H20",
+          "group": "A"
+        },
+        {
+          "name": "H21 generation preserves previous month accepted records",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"2026-11\"",
+          "expected": "\"2026-10\"",
+          "id": "H21",
+          "group": "A"
+        },
+        {
+          "name": "H22 generation preserves previous month implemented records",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"2026-11\"",
+          "expected": "\"2026-10\"",
+          "id": "H22",
+          "group": "A"
+        },
+        {
+          "name": "H23 viewer recommendation reads cannot persist decisions or regenerate other periods",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"[id]\",\"[id]\",\"[id]\",\"[id]\"]",
+          "expected": "[\"[id]\"]",
+          "id": "H23",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H24 public health probes never calculate a tenant ledger",
+          "status": "skipped",
+          "id": "H24",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H25 viewer summary reads leave pending work to an authorized writer",
+          "status": "skipped",
+          "id": "H25",
+          "group": "D"
+        },
+        {
+          "name": "H26 acceptance cannot book estimated expenditure as actual",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "35000",
+          "expected": "0",
+          "id": "H26",
+          "group": "A"
+        },
+        {
+          "name": "H27 implementation preserves recorded spending and notes",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[35000,\"\"]",
+          "expected": "[31000,\"Invoice confirmed\"]",
+          "id": "H27",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H28 dismissal cannot leave a planned investment active",
+          "status": "skipped",
+          "id": "H28",
+          "group": "D"
+        },
+        {
+          "name": "H29 uncomputed verified activity is visible in passport completeness during outages",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Verified activity absent from both the ledger and exclusions",
+          "actual": "false",
+          "expected": "true",
+          "id": "H29",
+          "group": "A"
+        },
+        {
+          "name": "H30 pending calculations are counted separately in passport quality",
+          "status": "passed",
+          "id": "H30",
+          "group": "B",
+          "criterion": "Reconcile pending count, excluded activity ID and zero contribution in the passport preview"
+        },
+        {
+          "name": "DECISION H31 no active passport for an entirely empty period",
+          "status": "skipped",
+          "id": "H31",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H32 no active passport for an entirely pending period",
+          "status": "skipped",
+          "id": "H32",
+          "group": "D"
+        },
+        {
+          "name": "H33 an actual zero material row is different from absent Scope 3 evidence",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "H33",
+          "group": "A"
+        },
+        {
+          "name": "H34 a checked factor outside its validity is estimated, without changing its source verification",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "true",
+          "expected": "false",
+          "id": "H34",
+          "group": "A"
+        },
+        {
+          "name": "H35 passport includes normalized operands for non-base units",
+          "status": "passed",
+          "id": "H35",
+          "group": "B",
+          "criterion": "Reproduce the passport total from 3 MWh and the displayed per-kWh factor at ledger precision"
+        },
+        {
+          "name": "H36 fallback diesel precision matches Python",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "2.66",
+          "expected": "2.6616",
+          "id": "H36",
+          "group": "A"
+        },
+        {
+          "name": "H37 fallback factor selection prefers an earlier year over a future year like Python",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "2025",
+          "expected": "2022",
+          "id": "H37",
+          "group": "A"
+        },
+        {
+          "name": "H38 factor revision recognizes a change to verificationStatus",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"active\"]",
+          "expected": "[\"superseded\",\"active\"]",
+          "id": "H38",
+          "group": "A"
+        },
+        {
+          "name": "H39 factor revision recognizes a change to sourceStatus",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[[\"active\",\"verified\",\"verified\"]]",
+          "expected": "[[\"superseded\",\"verified\",\"verified\"],[\"active\",\"TODO_VERIFY\",\"TODO_VERIFY\"]]",
+          "id": "H39",
+          "group": "B",
+          "criterion": "Version a coherent verification change and prevent contradictory active source aliases"
+        },
+        {
+          "name": "H40 factor revision recognizes a change to dataQuality",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"active\"]",
+          "expected": "[\"superseded\",\"active\"]",
+          "id": "H40",
+          "group": "A"
+        },
+        {
+          "name": "H41 factor revision recognizes a change to validFrom",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"active\"]",
+          "expected": "[\"superseded\",\"active\"]",
+          "id": "H41",
+          "group": "A"
+        },
+        {
+          "name": "H42 factor revision recognizes a change to validTo",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"active\"]",
+          "expected": "[\"superseded\",\"active\"]",
+          "id": "H42",
+          "group": "A"
+        },
+        {
+          "name": "H43 factor revision recognizes a change to scope",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Invalid grid scope change went unreported",
+          "actual": "\"\"",
+          "expected": "{}",
+          "id": "H43",
+          "group": "B",
+          "criterion": "Report an invalid electricity Scope 1 revision and preserve the Scope 2 registry entry"
+        },
+        {
+          "name": "H44 factor revision recognizes a change to subType",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[\"active\"]",
+          "expected": "[\"superseded\",\"active\"]",
+          "id": "H44",
+          "group": "A"
+        },
+        {
+          "name": "H45 factor revision recognizes a change to reportingYear",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[[\"active\",2026,2026,2026]]",
+          "expected": "[[\"superseded\",2026,2026,2026],[\"active\",2025,2025,2025]]",
+          "id": "H45",
+          "group": "B",
+          "criterion": "Version the changed reporting year together with its matching validity interval"
+        },
+        {
+          "name": "H46 zero factors rejected by Python cannot enter the active registry unchecked",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Active registry factor rejected downstream, HTTP 422",
+          "actual": "422",
+          "expected": "201",
+          "id": "H46",
+          "group": "B",
+          "criterion": "Reject a zero factor at registry validation or calculate it consistently through the actual Python service"
+        },
+        {
+          "name": "H47 forced recalculation retains the original factor snapshot for audit",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Available versions: 0.4",
+          "actual": "false",
+          "expected": "true",
+          "id": "H47",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H48 cannot confirm a document still uploaded",
+          "status": "skipped",
+          "id": "H48",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H49 cannot confirm a document still processing",
+          "status": "skipped",
+          "id": "H49",
+          "group": "D"
+        },
+        {
+          "name": "H50 duplicate override requires an explicit boolean true",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "HTTP 200",
+          "actual": "false",
+          "expected": "true",
+          "id": "H50",
+          "group": "A"
+        },
+        {
+          "name": "H51 two simultaneous confirmations can create only one ledger entry",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "2",
+          "expected": "1",
+          "id": "H51",
+          "group": "A"
+        },
+        {
+          "name": "H52 concurrent manual submissions cannot double count a single invoice",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "2",
+          "expected": "1",
+          "id": "H52",
+          "group": "A"
+        },
+        {
+          "name": "H53 a refresh credential can be consumed only once under concurrency",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly deep-equal:",
+          "actual": "[200,200]",
+          "expected": "[200,401]",
+          "id": "H53",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H54 signed-out access credentials cannot reopen the session",
+          "status": "skipped",
+          "id": "H54",
+          "group": "D"
+        },
+        {
+          "name": "H55 active passport uniqueness under concurrent generation",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "2",
+          "expected": "1",
+          "id": "H55",
+          "group": "A"
+        },
+        {
+          "name": "H56 passport PDF renders the roadmap payback interval it describes",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Only point estimates were printed",
+          "actual": "false",
+          "expected": "true",
+          "id": "H56",
+          "group": "A"
+        },
+        {
+          "name": "H57 deleting a confirmed activity cannot strand verified evidence",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "H57",
+          "group": "A"
+        },
+        {
+          "name": "H58 verified evidence cannot be overwritten by reprocessing",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Reprocessing changed verified evidence or its completed state",
+          "actual": "[5200,\"failed\"]",
+          "expected": "[5207,\"completed\"]",
+          "id": "H58",
+          "group": "E",
+          "criterion": "Preserve a verified quantity during real PDF reprocessing and check unavailable evidence separately"
+        },
+        {
+          "name": "H59 registration failure cannot leave an orphan organization",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1",
+          "expected": "0",
+          "id": "H59",
+          "group": "A"
+        },
+        {
+          "name": "H60 failed activity creation does not leave a silently uncalculated entry",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "undefined",
+          "expected": "\"pending_calculation\"",
+          "id": "H60",
+          "group": "A"
+        },
+        {
+          "name": "H61 failed recalculation does not erase the last good result on edit",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "undefined",
+          "expected": "2025",
+          "id": "H61",
+          "group": "A"
+        },
+        {
+          "name": "H62 failed evidence linkage cannot create an unlinked activity",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "1",
+          "expected": "0",
+          "id": "H62",
+          "group": "A"
+        },
+        {
+          "name": "H63 failed investment write preserves the previous decision",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"accepted\"",
+          "expected": "\"suggested\"",
+          "id": "H63",
+          "group": "A"
+        },
+        {
+          "name": "H64 failed factor replacement leaves an active version",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "0",
+          "expected": "1",
+          "id": "H64",
+          "group": "A"
+        },
+        {
+          "name": "H65 failed report replacement preserves the previous active passport",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"superseded\"",
+          "expected": "\"active\"",
+          "id": "H65",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H66 viewer cannot obtain raw sharing credentials",
+          "status": "skipped",
+          "id": "H66",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H67 sharing credentials are not stored verbatim",
+          "status": "skipped",
+          "id": "H67",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H68 public passport omits private invoice identifiers and original filenames by default",
+          "status": "skipped",
+          "id": "H68",
+          "group": "D"
+        },
+        {
+          "name": "DECISION H69 superseded links stop working or explicitly identify outdated results",
+          "status": "skipped",
+          "id": "H69",
+          "group": "D"
+        },
+        {
+          "name": "H70 unrecognized member roles cannot grant manager privileges",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Assigned role: manager",
+          "actual": "false",
+          "expected": "true",
+          "id": "H70",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H71 viewer document list does not return raw invoice text",
+          "status": "skipped",
+          "id": "H71",
+          "group": "D"
+        },
+        {
+          "name": "H72 internal storage errors are not reflected to clients",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "H72",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H73 a failed ledger audit write cannot be silently acknowledged as fully successful",
+          "status": "skipped",
+          "id": "H73",
+          "group": "D"
+        },
+        {
+          "name": "H74 scoring preserves which emergency factor was used when the registry is missing one",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Scorer reported grid fallback but persisted record lost it",
+          "actual": "false",
+          "expected": "true",
+          "id": "H74",
+          "group": "B",
+          "criterion": "Trace the scoring service's declared grid fallback into persisted recommendation metadata"
+        },
+        {
+          "name": "H75 an omitted invoice price is disclosed when falling back to an illustrative tariff",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Computed tariff lacks a matching sourced assumption",
+          "actual": "[[\"omitted\",false],[\"zero\",false]]",
+          "expected": "[[\"omitted\",true],[\"zero\",true]]",
+          "id": "H75",
+          "group": "B",
+          "criterion": "Check the rate and source for omitted and zero prices with an explicit invoice price control"
+        },
+        {
+          "name": "H76 concurrent generation stores at most one recommendation per measure and period",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "8",
+          "expected": "4",
+          "id": "H76",
+          "group": "A"
+        },
+        {
+          "name": "H77 access logs redact public passport credentials",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Access log included the full share path",
+          "actual": "false",
+          "expected": "true",
+          "id": "H77",
+          "group": "A"
+        },
+        {
+          "name": "DECISION H78 an upload with a PDF label and plain text contents is rejected",
+          "status": "skipped",
+          "id": "H78",
+          "group": "D"
+        }
+      ],
+      "diagnostics": [
+        {
+          "id": "H46",
+          "failures": [
+            [
+              "body",
+              "emissionFactors",
+              1,
+              "value"
+            ]
+          ]
+        },
+        {
+          "id": "H51",
+          "arrivals": 2,
+          "expired": false,
+          "responses": [
+            200,
+            200
+          ]
+        },
+        {
+          "id": "H52",
+          "arrivals": 2,
+          "expired": false,
+          "responses": [
+            201,
+            201
+          ]
+        },
+        {
+          "id": "H53",
+          "arrivals": 2,
+          "expired": false,
+          "responses": [
+            200,
+            200
+          ]
+        },
+        {
+          "id": "H55",
+          "arrivals": 2,
+          "expired": false,
+          "responses": [
+            201,
+            201
+          ]
+        },
+        {
+          "id": "H58",
+          "original": 5200,
+          "corrected": 5207,
+          "status": 200,
+          "after": 5200,
+          "ledger": 5207
+        },
+        {
+          "id": "H58",
+          "missingFileStatus": 404,
+          "missingFileState": "failed"
+        },
+        {
+          "id": "H75",
+          "observations": [
+            [
+              "omitted",
+              8.4,
+              false
+            ],
+            [
+              "zero",
+              8.4,
+              false
+            ]
+          ]
+        },
+        {
+          "id": "H76",
+          "arrivals": 2,
+          "expired": false,
+          "responses": [
+            200,
+            200
+          ]
+        }
+      ],
+      "counts": {
+        "tests": 107,
+        "failed": 59,
+        "passed": 31,
+        "cancelled": 0,
+        "skipped": 17,
+        "todo": 0,
+        "topLevel": 83,
+        "suites": 3
+      },
+      "coverage": {
+        "total": {
+          "lines": 92.5809435707678,
+          "branches": 74.63312368972747,
+          "functions": 94.33962264150944
+        },
+        "files": {
+          "src/app.js": {
+            "lines": 91.54929577464789,
+            "branches": 54.54545454545454,
+            "functions": 50
+          },
+          "src/config/createModel.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/config/db.js": {
+            "lines": 100,
+            "branches": 83.33333333333334,
+            "functions": 100
+          },
+          "src/config/localModel.js": {
+            "lines": 96.875,
+            "branches": 87.5,
+            "functions": 96.15384615384616
+          },
+          "src/config/secrets.js": {
+            "lines": 97.36842105263158,
+            "branches": 88.46153846153845,
+            "functions": 100
+          },
+          "src/middleware/auth.js": {
+            "lines": 88.88888888888889,
+            "branches": 85,
+            "functions": 100
+          },
+          "src/models/Activity.js": {
+            "lines": 94.16058394160584,
+            "branches": 75,
+            "functions": 100
+          },
+          "src/models/AuditLog.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/Calculation.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/Document.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/EmissionFactor.js": {
+            "lines": 100,
+            "branches": 60,
+            "functions": 100
+          },
+          "src/models/Investment.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/Organization.js": {
+            "lines": 100,
+            "branches": 62.5,
+            "functions": 100
+          },
+          "src/models/PassportLink.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/Recommendation.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/models/Report.js": {
+            "lines": 100,
+            "branches": 50,
+            "functions": 100
+          },
+          "src/models/User.js": {
+            "lines": 100,
+            "branches": 100,
+            "functions": 100
+          },
+          "src/routes/activities.js": {
+            "lines": 93.97163120567376,
+            "branches": 76.92307692307693,
+            "functions": 91.66666666666666
+          },
+          "src/routes/auth.js": {
+            "lines": 81.63265306122449,
+            "branches": 68.08510638297872,
+            "functions": 91.66666666666666
+          },
+          "src/routes/calculations.js": {
+            "lines": 91.15646258503402,
+            "branches": 60.60606060606061,
+            "functions": 87.5
+          },
+          "src/routes/documents.js": {
+            "lines": 85.71428571428571,
+            "branches": 62.0253164556962,
+            "functions": 80
+          },
+          "src/routes/organizations.js": {
+            "lines": 73.77049180327869,
+            "branches": 22.22222222222222,
+            "functions": 60
+          },
+          "src/routes/passport.js": {
+            "lines": 90.2439024390244,
+            "branches": 77.77777777777779,
+            "functions": 100
+          },
+          "src/routes/recommendations.js": {
+            "lines": 90.96916299559471,
+            "branches": 70.47619047619048,
+            "functions": 90.9090909090909
+          },
+          "src/routes/reports.js": {
+            "lines": 84.1880341880342,
+            "branches": 54.285714285714285,
+            "functions": 90
+          },
+          "src/server.js": {
+            "lines": 69.6969696969697,
+            "branches": 50,
+            "functions": 66.66666666666666
+          },
+          "src/services/auditService.js": {
+            "lines": 88.88888888888889,
+            "branches": 66.66666666666666,
+            "functions": 100
+          },
+          "src/services/calculationService.js": {
+            "lines": 91.06881405563689,
+            "branches": 75.09025270758123,
+            "functions": 96.15384615384616
+          },
+          "src/services/pythonClient.js": {
+            "lines": 98.64864864864865,
+            "branches": 78.26086956521739,
+            "functions": 100
+          },
+          "src/services/reportService.js": {
+            "lines": 96.92307692307692,
+            "branches": 77.90055248618785,
+            "functions": 98.66666666666667
+          },
+          "src/services/seedService.js": {
+            "lines": 97.88359788359789,
+            "branches": 75,
+            "functions": 100
+          },
+          "src/utils/validation.js": {
+            "lines": 86.40776699029125,
+            "branches": 76.47058823529412,
+            "functions": 100
+          }
+        }
+      },
+      "exit": 1
+    },
+    "frontend": {
+      "results": [
+        {
+          "name": "control3 control: upload pre-fills the extracted quantity before confirmation",
+          "status": "passed",
+          "id": "control3",
+          "group": "control"
+        },
+        {
+          "name": "F1 zero extraction confidence is shown as zero",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "\"70%\"",
+          "expected": "\"0%\"",
+          "id": "F1",
+          "group": "A"
+        },
+        {
+          "name": "DECISION F2 review allows correction of INV-123",
+          "status": "skipped",
+          "id": "F2",
+          "group": "D"
+        },
+        {
+          "name": "DECISION F3 review allows correction of Fixture company",
+          "status": "skipped",
+          "id": "F3",
+          "group": "D"
+        },
+        {
+          "name": "F4 pending invoice confirmation never claims recalculation succeeded",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Pending entry reported as calculated",
+          "actual": "false",
+          "expected": "true",
+          "id": "F4",
+          "group": "A"
+        },
+        {
+          "name": "F5 assumed capacity is never prefilled as reported production",
+          "status": "passed",
+          "id": "F5",
+          "group": "B",
+          "criterion": "Label assumed capacity, perform no implicit write and submit the user's explicit production edit"
+        },
+        {
+          "name": "control4 control: actual reported production is prefilled",
+          "status": "passed",
+          "id": "control4",
+          "group": "control"
+        },
+        {
+          "name": "F6 a shutdown month can be reported with zero production",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "F6",
+          "group": "A"
+        },
+        {
+          "name": "F7 a transient session error preserves the stored credential for retry",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "F7",
+          "group": "A"
+        },
+        {
+          "name": "F8 failed passport preview presents a recoverable error",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Preview error was hidden",
+          "actual": "false",
+          "expected": "true",
+          "id": "F8",
+          "group": "A"
+        },
+        {
+          "name": "F9 an unavailable recommendation service cannot turn a valid inventory into zero",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Dashboard displayed neither the ledger nor an error. Unhandled failures: 1",
+          "actual": "false",
+          "expected": "true",
+          "id": "F9",
+          "group": "A"
+        },
+        {
+          "name": "DECISION F10 sign-in keeps bearer credentials out of persistent browser storage",
+          "status": "skipped",
+          "id": "F10",
+          "group": "D"
+        },
+        {
+          "name": "F11 a zero production capacity survives a profile edit",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Expected values to be strictly equal:",
+          "actual": "5000",
+          "expected": "0",
+          "id": "F11",
+          "group": "A"
+        },
+        {
+          "name": "F12 a late optimizer response cannot replace the current budget result",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "Stale result replaced the latest budget",
+          "actual": "false",
+          "expected": "true",
+          "id": "F12",
+          "group": "A"
+        },
+        {
+          "name": "F13 a failed optimization cannot show an old portfolio as current",
+          "status": "failed",
+          "error": "ERR_ASSERTION",
+          "message": "The expression evaluated to a falsy value:",
+          "actual": "false",
+          "expected": "true",
+          "id": "F13",
+          "group": "A"
+        }
+      ],
+      "diagnostics": [
+        {
+          "id": "F9",
+          "rejectedEffects": [
+            "Scoring offline"
+          ]
+        }
+      ],
+      "counts": {
+        "tests": 15,
+        "failed": 9,
+        "passed": 3,
+        "cancelled": 0,
+        "skipped": 3,
+        "todo": 0,
+        "topLevel": 15,
+        "suites": 0
+      },
+      "coverage": {
+        "total": {
+          "lines": 74.84989993328885,
+          "branches": 54.54545454545454,
+          "functions": 51.36612021857923
+        },
+        "files": {
+          "generated/Activities.jsx.js": {
+            "lines": 78.65384615384615,
+            "branches": 53.94736842105263,
+            "functions": 51.06382978723404
+          },
+          "generated/Analytics.jsx.js": {
+            "lines": 83.20610687022901,
+            "branches": 75,
+            "functions": 78.57142857142857
+          },
+          "generated/AuthContext.jsx.js": {
+            "lines": 61.07382550335571,
+            "branches": 70.58823529411765,
+            "functions": 45
+          },
+          "generated/CompanyProfile.jsx.js": {
+            "lines": 82.92682926829268,
+            "branches": 61.111111111111114,
+            "functions": 50
+          },
+          "generated/Dashboard.jsx.js": {
+            "lines": 69.62025316455697,
+            "branches": 48.38709677419355,
+            "functions": 38.46153846153847
+          },
+          "generated/Recommendations.jsx.js": {
+            "lines": 92.03187250996015,
+            "branches": 45.83333333333333,
+            "functions": 52.77777777777778
+          },
+          "generated/Reports.jsx.js": {
+            "lines": 50,
+            "branches": 63.63636363636363,
+            "functions": 54.54545454545454
+          }
+        }
+      },
+      "exit": 1
+    },
+    "python": {
+      "results": [
+        {
+          "name": "test_scope_1_2_3_calculations_and_intensity",
+          "status": "passed"
+        },
+        {
+          "name": "test_unit_conversion_tonnes_to_kg",
+          "status": "passed"
+        },
+        {
+          "name": "test_reject_negative_and_incompatible_units",
+          "status": "passed"
+        },
+        {
+          "name": "test_missing_factor_marked_incomplete_not_zero",
+          "status": "passed"
+        },
+        {
+          "name": "test_deterministic_invoice_parser",
+          "status": "passed"
+        },
+        {
+          "name": "test_recommendation_scoring_and_knapsack_budget",
+          "status": "passed"
+        },
+        {
+          "name": "test_what_if_simulator",
+          "status": "passed"
+        },
+        {
+          "name": "test_changing_factors_changes_recommendations_and_what_if",
+          "status": "passed"
+        },
+        {
+          "name": "test_period_validity_selection_and_fallback",
+          "status": "passed"
+        },
+        {
+          "name": "test_portfolio_a_vs_bc_payback_and_assumptions",
+          "status": "passed"
+        },
+        {
+          "name": "test_portfolio_parity_with_bruteforce_300_random_cases",
+          "status": "passed"
+        },
+        {
+          "name": "test_group_overlap_exclusions_frontier_and_dp_fallback",
+          "status": "passed"
+        },
+        {
+          "name": "test_what_if_scope3_steel_only_solar_kwh_and_assumptions",
+          "status": "passed"
+        },
+        {
+          "name": "test_preventive_maintenance_no_floor_and_steel_savings_param",
+          "status": "passed"
+        },
+        {
+          "name": "test_strict_factor_matching_requires_subtype_for_fuel_and_material",
+          "status": "passed"
+        },
+        {
+          "name": "test_invoice_parser_amounts_meter_readings_and_unknown_docs",
+          "status": "passed"
+        },
+        {
+          "name": "test_gemini_uses_header_and_validates_llm_output",
+          "status": "passed"
+        },
+        {
+          "name": "test_measure_library_validation_and_assumptions_status",
+          "status": "passed"
+        },
+        {
+          "name": "test_monte_carlo_determinism_percentiles_never_payback_and_portfolio_uncertainty",
+          "status": "passed"
+        },
+        {
+          "name": "test_internal_secret_fail_closed_and_hmac",
+          "status": "passed"
+        },
+        {
+          "name": "test_missing_measures_file_returns_503_and_warns_at_startup",
+          "status": "passed"
+        },
+        {
+          "name": "test_seed_factors_units_verified_flags_and_missing_not_zero",
+          "status": "passed"
+        },
+        {
+          "name": "test_consistency_central_defaults_and_uk_secondary_selection",
+          "status": "passed"
+        },
+        {
+          "name": "test_todo_verify_factor_never_treated_as_verified",
+          "status": "passed"
+        },
+        {
+          "name": "test_lpg_and_natural_gas_extraction_units",
+          "status": "passed"
+        },
+        {
+          "name": "test_real_sample_pdfs_end_to_end_extraction_and_calculation",
+          "status": "passed"
+        },
+        {
+          "name": "test_invoice_date_labels_formats_exclusions_and_missing_warning",
+          "status": "passed"
+        },
+        {
+          "name": "P1 test_invoice_mass_survives_extraction[Steel invoice Quantity: 500 g-0.5]",
+          "status": "failed",
+          "error": "assert 500.0 == 0.5 \u00b1 5.0e-07",
+          "phase": "call",
+          "id": "P1",
+          "group": "A"
+        },
+        {
+          "name": "P2 test_invoice_mass_survives_extraction[LPG invoice Quantity: 2 tonne-2000]",
+          "status": "failed",
+          "error": "assert 2.0 == 2000 \u00b1 0.002",
+          "phase": "call",
+          "id": "P2",
+          "group": "A"
+        },
+        {
+          "name": "P3 test_invoice_mass_survives_extraction[Steel invoice Quantity: 1 ton-1000]",
+          "status": "failed",
+          "error": "assert 1.0 == 1000 \u00b1 0.001",
+          "phase": "call",
+          "id": "P3",
+          "group": "A"
+        },
+        {
+          "name": "control5 test_invoice_mass_survives_extraction[Steel invoice Quantity: 2 tonnes-2000]",
+          "status": "passed",
+          "id": "control5",
+          "group": "control"
+        },
+        {
+          "name": "P4 test_material_takes_precedence_over_product_shape[Aluminium sheet-aluminum]",
+          "status": "failed",
+          "error": "AssertionError: assert 'steel' == 'aluminum'",
+          "phase": "call",
+          "id": "P4",
+          "group": "A"
+        },
+        {
+          "name": "P5 test_material_takes_precedence_over_product_shape[Copper sheet-copper]",
+          "status": "failed",
+          "error": "AssertionError: assert 'steel' == 'copper'",
+          "phase": "call",
+          "id": "P5",
+          "group": "A"
+        },
+        {
+          "name": "control6 test_material_takes_precedence_over_product_shape[Steel sheet-steel]",
+          "status": "passed",
+          "id": "control6",
+          "group": "control"
+        },
+        {
+          "name": "P6 test_billing_period_is_independent_of_issue_date",
+          "status": "failed",
+          "error": "AssertionError: assert ('2026-12-05', '2026-12') == ('2026-12-05', '2026-11')",
+          "phase": "call",
+          "id": "P6",
+          "group": "A"
+        },
+        {
+          "name": "P7 test_pdf_fallback_records_the_engine_that_read_the_evidence",
+          "status": "failed",
+          "error": "AssertionError: assert 'pdfplumber' == 'pypdf'",
+          "phase": "call",
+          "id": "P7",
+          "group": "A"
+        },
+        {
+          "name": "P9 test_invalid_ai_fields_require_correction_or_fallback[overrides1]",
+          "status": "failed",
+          "error": "AssertionError: assert (ExtractedInvoiceData(documentType='fuel_invoice', activityType='fuel', category='purchased_electricity', subType='di",
+          "phase": "call",
+          "id": "P9",
+          "group": "A"
+        },
+        {
+          "name": "P10 test_invalid_ai_fields_require_correction_or_fallback[overrides2]",
+          "status": "failed",
+          "error": "AssertionError: assert (ExtractedInvoiceData(documentType='fuel_invoice', activityType='fuel', category='purchased_electricity', subType='di",
+          "phase": "call",
+          "id": "P10",
+          "group": "A"
+        },
+        {
+          "name": "P11 test_invalid_month_cannot_produce_calculated_emissions[2026-00]",
+          "status": "failed",
+          "error": "AssertionError: assert 'calculated' == 'rejected_invalid_input'",
+          "phase": "call",
+          "id": "P11",
+          "group": "A"
+        },
+        {
+          "name": "P12 test_invalid_month_cannot_produce_calculated_emissions[2026-13]",
+          "status": "failed",
+          "error": "AssertionError: assert 'calculated' == 'rejected_invalid_input'",
+          "phase": "call",
+          "id": "P12",
+          "group": "A"
+        },
+        {
+          "name": "P13 test_foreign_grid_cannot_silently_become_verified_local_grid",
+          "status": "skipped",
+          "id": "P13",
+          "group": "D"
+        },
+        {
+          "name": "P14 test_hotspot_rounds_after_summing_small_entries",
+          "status": "failed",
+          "error": "AssertionError: assert 1.0 == 0.68",
+          "phase": "call",
+          "id": "P14",
+          "group": "A"
+        },
+        {
+          "name": "P15 test_diesel_lever_only_reduces_diesel[298-0]",
+          "status": "failed",
+          "error": "assert 223.5 == 298.0 \u00b1 0.005",
+          "phase": "call",
+          "id": "P15",
+          "group": "A"
+        },
+        {
+          "name": "P16 test_diesel_lever_only_reduces_diesel[298-100]",
+          "status": "failed",
+          "error": "assert 423.12 == 497.61625000000004 \u00b1 0.005",
+          "phase": "call",
+          "id": "P16",
+          "group": "A"
+        },
+        {
+          "name": "control7 test_diesel_lever_only_reduces_diesel[0-100]",
+          "status": "passed",
+          "id": "control7",
+          "group": "control"
+        },
+        {
+          "name": "P17 test_shared_load_savings_reconcile_with_carbon",
+          "status": "skipped",
+          "id": "P17",
+          "group": "D"
+        },
+        {
+          "name": "P18 test_overlap_changes_financial_feasibility",
+          "status": "skipped",
+          "id": "P18",
+          "group": "D"
+        },
+        {
+          "name": "P19 test_overlap_applies_to_uncertainty_draws",
+          "status": "skipped",
+          "id": "P19",
+          "group": "D"
+        },
+        {
+          "name": "P20 test_no_savings_has_no_finite_payback",
+          "status": "failed",
+          "error": "AssertionError: assert (not [RecommendationCandidate(code='ROOFTOP_SOLAR', title='Install 9 kWp captive rooftop solar PV system', category='",
+          "phase": "call",
+          "id": "P20",
+          "group": "A"
+        },
+        {
+          "name": "P8 test_P8_diesel_mass_cannot_be_counted_as_litres",
+          "status": "passed",
+          "id": "P8",
+          "group": "B",
+          "criterion": "Reject or preserve diesel mass through extraction and prohibit a mass-to-litre conversion without a conversion factor"
+        },
+        {
+          "name": "P21 test_P21_optimizer_enforces_action_id_exclusions",
+          "status": "passed",
+          "id": "P21",
+          "group": "B",
+          "criterion": "Enforce exclusions by action ID in both directions and preserve the unconstrained optimum"
+        }
+      ],
+      "coverage": {
+        "files": {
+          "app/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/api/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/api/internal.py": {
+            "hit": 121,
+            "lines": 177,
+            "missing": [
+              119,
+              120,
+              121,
+              122,
+              124,
+              125,
+              126,
+              127,
+              128,
+              137,
+              138,
+              147,
+              148,
+              149,
+              150,
+              152,
+              153,
+              155,
+              156,
+              157,
+              158,
+              160,
+              161,
+              163,
+              164,
+              165,
+              166,
+              177,
+              207,
+              208,
+              209,
+              210,
+              211,
+              212,
+              213,
+              214,
+              224,
+              225,
+              226,
+              227,
+              228,
+              229,
+              230,
+              231,
+              232,
+              234,
+              235,
+              243,
+              244,
+              245,
+              246,
+              247,
+              248,
+              249,
+              258,
+              259
+            ]
+          },
+          "app/carbon/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/carbon/aggregator.py": {
+            "hit": 82,
+            "lines": 88,
+            "missing": [
+              33,
+              34,
+              35,
+              36,
+              49,
+              50
+            ]
+          },
+          "app/carbon/calculator.py": {
+            "hit": 221,
+            "lines": 251,
+            "missing": [
+              93,
+              94,
+              99,
+              113,
+              114,
+              115,
+              116,
+              117,
+              130,
+              134,
+              135,
+              136,
+              137,
+              143,
+              144,
+              145,
+              146,
+              147,
+              151,
+              152,
+              193,
+              194,
+              195,
+              196,
+              198,
+              199,
+              203,
+              204,
+              211,
+              212
+            ]
+          },
+          "app/carbon/factors.py": {
+            "hit": 59,
+            "lines": 60,
+            "missing": [
+              78
+            ]
+          },
+          "app/extraction/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/extraction/structurer.py": {
+            "hit": 289,
+            "lines": 367,
+            "missing": [
+              66,
+              67,
+              90,
+              134,
+              135,
+              136,
+              168,
+              169,
+              170,
+              172,
+              173,
+              174,
+              175,
+              176,
+              177,
+              228,
+              229,
+              248,
+              249,
+              250,
+              267,
+              268,
+              297,
+              308,
+              312,
+              314,
+              316,
+              318,
+              343,
+              344,
+              345,
+              394,
+              397,
+              404,
+              406,
+              411,
+              418,
+              419,
+              423,
+              424,
+              427,
+              428,
+              429,
+              430,
+              431,
+              446,
+              451,
+              452,
+              456,
+              457,
+              458,
+              459,
+              460,
+              461,
+              462,
+              463,
+              464,
+              465,
+              466,
+              469,
+              470,
+              471,
+              472,
+              473,
+              474,
+              475,
+              476,
+              477,
+              478,
+              479,
+              483,
+              484,
+              485,
+              486,
+              494,
+              497,
+              498,
+              499
+            ]
+          },
+          "app/main.py": {
+            "hit": 26,
+            "lines": 27,
+            "missing": [
+              39
+            ]
+          },
+          "app/ocr/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/ocr/extractor.py": {
+            "hit": 32,
+            "lines": 69,
+            "missing": [
+              10,
+              11,
+              15,
+              16,
+              20,
+              21,
+              33,
+              34,
+              46,
+              47,
+              56,
+              57,
+              62,
+              69,
+              71,
+              72,
+              74,
+              75,
+              76,
+              77,
+              78,
+              79,
+              80,
+              81,
+              82,
+              85,
+              86,
+              87,
+              88,
+              90,
+              91,
+              92,
+              93,
+              94,
+              95,
+              97,
+              103
+            ]
+          },
+          "app/recommendations/__init__.py": {
+            "hit": 0,
+            "lines": 0,
+            "missing": []
+          },
+          "app/recommendations/defaults.py": {
+            "hit": 46,
+            "lines": 51,
+            "missing": [
+              34,
+              35,
+              52,
+              53,
+              54
+            ]
+          },
+          "app/recommendations/measures.py": {
+            "hit": 72,
+            "lines": 75,
+            "missing": [
+              24,
+              48,
+              92
+            ]
+          },
+          "app/recommendations/optimizer.py": {
+            "hit": 461,
+            "lines": 568,
+            "missing": [
+              105,
+              107,
+              124,
+              125,
+              126,
+              127,
+              161,
+              165,
+              177,
+              179,
+              184,
+              185,
+              186,
+              187,
+              188,
+              189,
+              223,
+              224,
+              225,
+              226,
+              234,
+              240,
+              245,
+              246,
+              247,
+              248,
+              249,
+              250,
+              251,
+              258,
+              262,
+              273,
+              292,
+              298,
+              304,
+              305,
+              313,
+              314,
+              315,
+              317,
+              323,
+              324,
+              329,
+              335,
+              354,
+              355,
+              356,
+              357,
+              358,
+              359,
+              360,
+              361,
+              362,
+              363,
+              364,
+              365,
+              366,
+              367,
+              368,
+              369,
+              370,
+              446,
+              451,
+              471,
+              472,
+              473,
+              474,
+              475,
+              507,
+              508,
+              509,
+              510,
+              511,
+              512,
+              513,
+              514,
+              515,
+              516,
+              517,
+              518,
+              519,
+              520,
+              522,
+              523,
+              524,
+              525,
+              526,
+              527,
+              528,
+              529,
+              530,
+              531,
+              532,
+              533,
+              538,
+              539,
+              540,
+              541,
+              542,
+              543,
+              544,
+              545,
+              546,
+              557,
+              558,
+              620,
+              713
+            ]
+          },
+          "app/recommendations/rules.py": {
+            "hit": 319,
+            "lines": 366,
+            "missing": [
+              65,
+              70,
+              74,
+              75,
+              76,
+              77,
+              78,
+              112,
+              113,
+              114,
+              115,
+              116,
+              117,
+              130,
+              134,
+              135,
+              136,
+              137,
+              138,
+              139,
+              140,
+              141,
+              142,
+              143,
+              144,
+              145,
+              146,
+              147,
+              148,
+              356,
+              357,
+              358,
+              359,
+              360,
+              361,
+              362,
+              363,
+              368,
+              423,
+              424,
+              425,
+              426,
+              427,
+              428,
+              429,
+              430,
+              435
+            ]
+          },
+          "app/recommendations/scoring.py": {
+            "hit": 18,
+            "lines": 24,
+            "missing": [
+              8,
+              9,
+              10,
+              11,
+              12,
+              15
+            ]
+          },
+          "app/recommendations/uncertainty.py": {
+            "hit": 157,
+            "lines": 172,
+            "missing": [
+              70,
+              84,
+              85,
+              86,
+              92,
+              106,
+              113,
+              114,
+              115,
+              132,
+              133,
+              134,
+              138,
+              156,
+              160
+            ]
+          }
+        },
+        "total": {
+          "hit": 1903,
+          "lines": 2295,
+          "percent": 82.92
+        }
+      },
+      "replaced": [
+        "P21",
+        "P8"
+      ],
+      "exit": 1
+    }
+  },
+  "summary": {
+    "A": {
+      "failed": 75
+    },
+    "B": {
+      "failed": 7,
+      "passed": 5
+    },
+    "E": {
+      "failed": 1
+    },
+    "control": {
+      "passed": 7
+    },
+    "D": {
+      "skipped": 24
+    }
+  }
+}

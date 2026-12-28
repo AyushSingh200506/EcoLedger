@@ -20,6 +20,15 @@ function getPythonBaseUrl() {
   return process.env.PYTHON_SERVICE_URL || 'http://127.0.0.1:8000';
 }
 
+function safePythonEndpoint(raw = getPythonBaseUrl()) {
+  try {
+    const url = new URL(raw);
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin : '[configured service]';
+  } catch {
+    return '[configured service]';
+  }
+}
+
 function getPythonClient() {
   const secret = getInternalServiceSecret();
   return axios.create({
@@ -50,16 +59,12 @@ function isUnreachableError(err) {
 }
 
 function handlePythonError(err, method, endpointPath) {
-  const status = err?.response?.status;
-  const code = err?.code || (status ? `HTTP_${status}` : 'UNKNOWN');
-  const shortMsg =
-    err?.response?.data?.detail ||
-    err?.response?.data?.error ||
-    err?.message ||
-    'Python request failed';
-
-  // Log only safe metadata — never log request headers, secrets, or raw axios error objects
-  console.error(`[PythonClient Error] ${method} ${endpointPath} -> ${status || code}: ${shortMsg}`);
+  const rawStatus = err?.response?.status;
+  const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : null;
+  const allowedCodes = ['ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNRESET', 'ERR_NETWORK'];
+  const code = allowedCodes.includes(err?.code) ? err.code : status ? `HTTP_${status}` : 'UNKNOWN';
+  // Upstream response bodies and exception messages can contain document data or credentials.
+  console.error(`[PythonClient Error] request failed (${code})`);
 
   if (isUnreachableError(err)) {
     throw new PythonServiceUnavailableError(UNAVAILABLE_MESSAGE, {
@@ -69,7 +74,7 @@ function handlePythonError(err, method, endpointPath) {
     });
   }
 
-  const cleanErr = new Error(String(shortMsg));
+  const cleanErr = new Error('Python service request failed.');
   cleanErr.name = 'PythonServiceError';
   cleanErr.status = status >= 400 && status < 500 ? status : 502;
   cleanErr.code = code;
@@ -95,6 +100,20 @@ async function checkPythonHealth(timeoutMs = 2000) {
       proxy: false,
     });
     return status === 200 && data?.status === 'ok' ? 'ok' : 'down';
+  } catch {
+    return 'down';
+  }
+}
+
+async function checkPythonReadiness(timeoutMs = 2000) {
+  try {
+    const { status, data } = await axios.get(`${getPythonBaseUrl()}/ready`, {
+      timeout: timeoutMs,
+      proxy: false,
+      validateStatus: () => true,
+    });
+    if (status === 200 && data?.status === 'ok') return 'ok';
+    return 'degraded';
   } catch {
     return 'down';
   }
@@ -139,6 +158,8 @@ module.exports = {
   UNAVAILABLE_MESSAGE,
   PythonServiceUnavailableError,
   checkPythonHealth,
+  checkPythonReadiness,
+  safePythonEndpoint,
   callCarbonCalculate,
   callOcrProcess,
   callRecommendationsScore,

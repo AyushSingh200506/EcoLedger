@@ -1,4 +1,5 @@
 const { execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -72,7 +73,13 @@ const EmissionFactor = require('../src/models/EmissionFactor');
 const Organization = require('../src/models/Organization');
 const PassportLink = require('../src/models/PassportLink');
 const Recommendation = require('../src/models/Recommendation');
+const Report = require('../src/models/Report');
 const User = require('../src/models/User');
+
+async function getReportFilePath(reportId) {
+  const rec = await Report.findById(reportId).lean();
+  return rec?.filePath;
+}
 
 describe('EcoLedger Backend API Integration Tests', () => {
   let prevPyUrl;
@@ -87,6 +94,7 @@ describe('EcoLedger Backend API Integration Tests', () => {
 
     await connectDB();
     await seedEmissionFactors();
+    await seedDemoCompany();
   });
 
   after(async () => {
@@ -174,10 +182,12 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .send({});
     assert.equal(rep.status, 201);
     assert.equal(rep.body.reportingPeriod, '2026-11');
-    assert.ok(fs.existsSync(rep.body.filePath));
-    fs.unlinkSync(rep.body.filePath);
+    assert.equal(rep.body.filePath, undefined);
+    const repFilePath = await getReportFilePath(rep.body._id);
+    assert.ok(fs.existsSync(repFilePath));
+    fs.unlinkSync(repFilePath);
 
-    // GET /recommendations auto-generates for latest period when empty
+    // GET /recommendations is read-only when empty; POST /recommendations/generate persists for latest period
     const pyStub = http.createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -221,6 +231,20 @@ describe('EcoLedger Backend API Integration Tests', () => {
     const prevPyUrl = process.env.PYTHON_SERVICE_URL;
     process.env.PYTHON_SERVICE_URL = `http://127.0.0.1:${pyStub.address().port}`;
     try {
+      const emptyRecRes = await request(app)
+        .get('/api/v1/recommendations')
+        .set('Authorization', `Bearer ${token}`);
+      assert.equal(emptyRecRes.status, 200);
+      assert.deepEqual(emptyRecRes.body, []);
+
+      const genRes = await request(app)
+        .post('/api/v1/recommendations/generate')
+        .set('Authorization', `Bearer ${token}`)
+        .send({});
+      assert.equal(genRes.status, 200);
+      assert.equal(genRes.body.length, 1);
+      assert.equal(genRes.body[0].reportingPeriod, '2026-11');
+
       const recRes = await request(app)
         .get('/api/v1/recommendations')
         .set('Authorization', `Bearer ${token}`);
@@ -837,8 +861,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${demoToken}`)
       .send({ period: '2026-10' });
     assert.equal(repRes.status, 201);
-    const pdfText = extractPdfText(repRes.body.filePath);
-    fs.unlinkSync(repRes.body.filePath);
+    assert.equal(repRes.body.filePath, undefined);
+    const repFilePath = await getReportFilePath(repRes.body._id);
+    const pdfText = extractPdfText(repFilePath);
+    fs.unlinkSync(repFilePath);
 
     assert.match(pdfText, /Supplier Carbon Passport/);
     assert.match(pdfText, /Self-reported estimate\. Not third-party verified\./);
@@ -861,8 +887,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.equal(defRepRes.body.status, 'active');
     assert.ok(defRepRes.body.generatedAt);
     assert.ok(!Number.isNaN(new Date(defRepRes.body.generatedAt).getTime()));
-    const defPdfText = extractPdfText(defRepRes.body.filePath);
-    fs.unlinkSync(defRepRes.body.filePath);
+    assert.equal(defRepRes.body.filePath, undefined);
+    const defFilePath = await getReportFilePath(defRepRes.body._id);
+    const defPdfText = extractPdfText(defFilePath);
+    fs.unlinkSync(defFilePath);
     assert.match(defPdfText, /Supplier Carbon Passport/);
     assert.match(defPdfText, /1,785 kg CO2e/);
     assert.match(defPdfText, /Unverified factor - source pending/);
@@ -875,7 +903,8 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${demoToken}`)
       .send({ period: '2026-11' });
     assert.equal(regenRes.status, 201);
-    fs.unlinkSync(regenRes.body.filePath);
+    assert.equal(regenRes.body.filePath, undefined);
+    fs.unlinkSync(await getReportFilePath(regenRes.body._id));
     assert.notEqual(regenRes.body._id, defRepRes.body._id);
 
     const listRes = await request(app)
@@ -979,14 +1008,15 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.equal(afterRev.status, 410);
 
     // Expired link returns 410
-    const expLink = await PassportLink.create({
-      token: 'expiredtoken1234567890abcdef',
+    const rawExpiredToken = 'expiredtoken1234567890abcdef';
+    await PassportLink.create({
+      token: crypto.createHash('sha256').update(rawExpiredToken).digest('hex'),
       organizationId: demo.body.organization._id,
       reportId: repRes.body._id,
       reportingPeriod: '2026-10',
       expiresAt: new Date(Date.now() - 60_000),
     });
-    const expRes = await request(app).get(`/api/v1/passport/${expLink.token}`);
+    const expRes = await request(app).get(`/api/v1/passport/${rawExpiredToken}`);
     assert.equal(expRes.status, 410);
   });
 
@@ -1105,8 +1135,8 @@ describe('EcoLedger Backend API Integration Tests', () => {
       if (fs.existsSync(tempDevSecrets)) fs.unlinkSync(tempDevSecrets);
     }
 
-    // 2. Demo defaults:
-    //    - NODE_ENV=development with NO DEMO_MODE -> ON (200)
+    // 2. Demo access requires explicit opt-in:
+    //    - NODE_ENV=development with NO DEMO_MODE -> OFF (404)
     //    - NODE_ENV=development with DEMO_MODE=false -> OFF (404 + login blocked)
     //    - NODE_ENV=production with NO DEMO_MODE -> OFF (404 + login blocked)
     const prevNodeEnv = process.env.NODE_ENV;
@@ -1119,13 +1149,16 @@ describe('EcoLedger Backend API Integration Tests', () => {
       delete process.env.DEMO_MODE;
 
       const demoDevDefault = await request(app).post('/api/v1/auth/demo');
-      assert.equal(demoDevDefault.status, 200);
-      assert.ok(demoDevDefault.body.accessToken);
-      assert.ok(demoDevDefault.body.refreshToken);
+      assert.equal(demoDevDefault.status, 404);
+      process.env.DEMO_MODE = 'true';
+      const demoDevEnabled = await request(app).post('/api/v1/auth/demo');
+      assert.equal(demoDevEnabled.status, 200);
+      assert.ok(demoDevEnabled.body.accessToken);
+      assert.ok(demoDevEnabled.body.refreshToken);
 
       const demoSum = await request(app)
         .get('/api/v1/calculations/summary?period=2026-11')
-        .set('Authorization', `Bearer ${demoDevDefault.body.accessToken}`);
+        .set('Authorization', `Bearer ${demoDevEnabled.body.accessToken}`);
       assert.equal(demoSum.status, 200);
       assert.equal(demoSum.body.total, 1785);
 
@@ -1459,6 +1492,12 @@ describe('EcoLedger Backend API Integration Tests', () => {
         assert.equal(healthRes.status, 200);
         assert.equal(healthRes.body.python, 'ok');
 
+        // Summary reads do not run recovery. An explicit calculation settles pending work.
+        const beforeRecovery = await request(app)
+          .get('/api/v1/calculations/summary?period=2026-11')
+          .set('Authorization', `Bearer ${token}`);
+        assert.ok(beforeRecovery.body.pendingCount > 0);
+        await recalculatePeriod(orgId, '2026-11');
         const sumUp = await request(app)
           .get('/api/v1/calculations/summary?period=2026-11')
           .set('Authorization', `Bearer ${token}`);
@@ -1706,8 +1745,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-08' });
     assert.equal(genRes.status, 201);
-    const pdfText = extractPdfText(genRes.body.filePath);
-    fs.unlinkSync(genRes.body.filePath);
+    assert.equal(genRes.body.filePath, undefined);
+    const genFilePath1 = await getReportFilePath(genRes.body._id);
+    const pdfText = extractPdfText(genFilePath1);
+    fs.unlinkSync(genFilePath1);
     assert.match(pdfText, /CEA CO2 Baseline Database v22\.0/);
     assert.match(pdfText, /UK Government GHG Conversion Factors 2026/);
     assert.match(pdfText, /Unverified factor - source pending/);
@@ -1896,8 +1937,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-07' });
     assert.equal(pdfRes.status, 201);
-    const pdfText = extractPdfText(pdfRes.body.filePath);
-    fs.unlinkSync(pdfRes.body.filePath);
+    assert.equal(pdfRes.body.filePath, undefined);
+    const pdfFilePath = await getReportFilePath(pdfRes.body._id);
+    const pdfText = extractPdfText(pdfFilePath);
+    fs.unlinkSync(pdfFilePath);
     assert.match(pdfText, /UK secondary factor/);
     assert.match(pdfText, /IN_LPG_COMBUSTION_2026/);
     assert.match(pdfText, /MAT_PLASTIC_AVG_2026/);
@@ -2010,8 +2053,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-04' });
     assert.equal(genRes.status, 201);
-    const pdfText = extractPdfText(genRes.body.filePath);
-    fs.unlinkSync(genRes.body.filePath);
+    assert.equal(genRes.body.filePath, undefined);
+    const genFilePath1 = await getReportFilePath(genRes.body._id);
+    const pdfText = extractPdfText(genFilePath1);
+    fs.unlinkSync(genFilePath1);
 
     // 1. Page count <= 3 (fixes narrow-column overflow bug)
     const pageMatch = pdfText.match(/Page 1 of (\d+)/);
@@ -2066,8 +2111,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-03' });
     assert.equal(marGen.status, 201);
-    const marPdfText = extractPdfText(marGen.body.filePath);
-    fs.unlinkSync(marGen.body.filePath);
+    assert.equal(marGen.body.filePath, undefined);
+    const marFilePath = await getReportFilePath(marGen.body._id);
+    const marPdfText = extractPdfText(marFilePath);
+    fs.unlinkSync(marFilePath);
     assert.ok(marPdfText.includes('[A]'));
     assert.ok(!marPdfText.includes('[B]'));
     assert.ok(!marPdfText.includes('DESNZ 2026'));
@@ -2091,8 +2138,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-02' });
     assert.equal(febGen.status, 201);
-    const febPdfText = extractPdfText(febGen.body.filePath);
-    fs.unlinkSync(febGen.body.filePath);
+    assert.equal(febGen.body.filePath, undefined);
+    const febFilePath = await getReportFilePath(febGen.body._id);
+    const febPdfText = extractPdfText(febFilePath);
+    fs.unlinkSync(febFilePath);
     // Repeated ledger header on page break
     assert.ok((febPdfText.match(/Factor status/g) || []).length >= 2);
     // Virgin steel and Recycled steel share [A], Grid electricity gets [B], no [C]
@@ -2156,8 +2205,10 @@ describe('EcoLedger Backend API Integration Tests', () => {
       .set('Authorization', `Bearer ${token}`)
       .send({ period: '2026-04' });
     assert.equal(crossGen.status, 201);
-    const crossPdfText = extractPdfText(crossGen.body.filePath).replace(/\s+/g, ' ');
-    fs.unlinkSync(crossGen.body.filePath);
+    assert.equal(crossGen.body.filePath, undefined);
+    const crossFilePath = await getReportFilePath(crossGen.body._id);
+    const crossPdfText = extractPdfText(crossFilePath).replace(/\s+/g, ' ');
+    fs.unlinkSync(crossFilePath);
     assert.ok(crossPdfText.includes('invoice dated Mar 2026, booked to Apr 2026'));
     const crossPass = await request(app).get(`/api/v1/passport/${(await request(app).post(`/api/v1/reports/${crossGen.body._id}/share`).set('Authorization', `Bearer ${token}`)).body.token}`);
     assert.equal(crossPass.status, 200);

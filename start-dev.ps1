@@ -127,7 +127,7 @@ $devSecretsJson = $devSecrets | ConvertTo-Json
 $pyPrefixStr = if ($pyArgsPrefix.Count -gt 0) { ($pyArgsPrefix -join " ") + " " } else { "" }
 
 Write-Host "Starting EcoLedger Python FastAPI Service on http://127.0.0.1:8000 ..." -ForegroundColor Green
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$env:APP_ENV='development'; `$env:INTERNAL_SERVICE_SECRET='$sharedInternalSecret'; cd '$pyServicesDir'; & '$pyCmd' $pyPrefixStr-m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$env:APP_ENV='development'; `$env:INTERNAL_SERVICE_SECRET='$sharedInternalSecret'; cd '$pyServicesDir'; & '$pyCmd' $pyPrefixStr-m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log"
 
 Write-Host "Starting EcoLedger Express Backend on http://localhost:5000 (DEMO_MODE=true) ..." -ForegroundColor Cyan
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "`$env:NODE_ENV='development'; `$env:DEMO_MODE='true'; `$env:PORT='5000'; `$env:INTERNAL_SERVICE_SECRET='$sharedInternalSecret'; cd '$root\backend'; npm run dev"

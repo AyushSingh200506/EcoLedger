@@ -36,7 +36,8 @@ export default function Analytics() {
     setTrends(tRes.data);
     setIntensity(iRes.data);
     setFactors(fRes.data);
-    setUnitsInput(String(iRes.data.unitsProduced || ''));
+    setUnitsInput(iRes.data.productionSource === 'reported' && iRes.data.unitsProduced != null
+      ? String(iRes.data.unitsProduced) : '');
   };
 
   useEffect(() => {
@@ -111,14 +112,14 @@ export default function Analytics() {
           </p>
         </div>
 
-        <form onSubmit={handleUpdateProduction} className="flex items-end gap-2">
+        <form onSubmit={handleUpdateProduction} className="flex flex-wrap items-end gap-2">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Units Produced ({selectedPeriod})
             </label>
             <input
               type="number"
-              min="1"
+                min="0"
               required
               value={unitsInput}
               onChange={(e) => setUnitsInput(e.target.value)}
@@ -198,7 +199,7 @@ export default function Analytics() {
           </p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[720px] text-left text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase border-b border-slate-200">
               <tr>
                 <th className="px-4 py-2.5">Name</th>

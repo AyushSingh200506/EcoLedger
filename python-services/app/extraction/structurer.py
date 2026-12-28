@@ -9,12 +9,17 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.carbon.factors import is_unit_compatible_with_activity, normalize_unit
 
 
 ALLOWED_EXTRACTED_UNITS = {"kWh", "MWh", "litre", "kL", "kg", "g", "tonne", "m3"}
+CANONICAL_PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\Z")
+# Match complete units so that e.g. "grams" is never parsed as an unlabelled
+# quantity and "tonnes" is never truncated to a different unit.
+_MASS_UNIT = r"(?:kilograms?|kg|grams?|g|tonnes?|tons?|mt)"
+_FUEL_UNIT = rf"(?:{_MASS_UNIT}|litres?|liters?|kl|l|m3|scm)"
 
 
 class ExtractedInvoiceData(BaseModel):
@@ -35,6 +40,26 @@ class ExtractedInvoiceData(BaseModel):
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
     extractionMethod: str = "deterministic_parser"
     warnings: List[str] = Field(default_factory=list)
+
+    @field_validator("billingMonth")
+    @classmethod
+    def validate_billing_month(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip() if isinstance(value, str) else ""
+        if not CANONICAL_PERIOD_RE.match(cleaned):
+            raise ValueError("billingMonth must be in YYYY-MM format with calendar month 01-12")
+        return cleaned
+
+    @field_validator("date")
+    @classmethod
+    def validate_invoice_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError("date must be in YYYY-MM-DD format")
+        datetime.strptime(value, "%Y-%m-%d")
+        return value
 
 
 EXTRACTION_PROMPT = """You are an AI data extraction service for EcoLedger (an MSME carbon accounting app).
@@ -65,6 +90,17 @@ def _parse_number(raw: str) -> Optional[float]:
         return float(raw.replace(",", "").strip())
     except ValueError:
         return None
+
+
+def _reject_unrecognized_unit(match, warnings: List[str]) -> bool:
+    """Avoid silently treating an explicit unsupported unit as the default."""
+    if not match or match.group(2):
+        return False
+    trailing = match.string[match.end(1):]
+    if re.match(r"[ \t]*[A-Za-z][A-Za-z0-9]*\b", trailing):
+        warnings.append("Unrecognized quantity unit; enter the quantity and unit manually.")
+        return True
+    return False
 
 
 def _normalize_date(raw_date: str) -> Optional[str]:
@@ -157,8 +193,8 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
     if not date_iso:
         warnings.append("Invoice date not found; please verify date or billing month manually.")
 
-    billing_month = date_iso[:7] if date_iso else None
-    if not billing_month:
+    billing_month = None
+    if billing_month is None:
         month_match = re.search(
             r"(?:billing\s*(?:month|period)|period)\s*[:\-]?\s*([A-Za-z]+\s+\d{4}|\d{4}-\d{2})",
             text,
@@ -167,7 +203,10 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         if month_match:
             val = month_match.group(1).strip()
             if re.match(r"^\d{4}-\d{2}$", val):
-                billing_month = val
+                if CANONICAL_PERIOD_RE.match(val):
+                    billing_month = val
+                else:
+                    warnings.append(f"Ignored invalid billing month '{val}'; expected YYYY-MM (01-12).")
             else:
                 for fmt in ("%B %Y", "%b %Y"):
                     try:
@@ -175,6 +214,8 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
                         break
                     except ValueError:
                         pass
+    if billing_month is None and date_iso:
+        billing_month = date_iso[:7]
 
     # Detect supplier / utility name
     supplier_match = re.search(
@@ -278,42 +319,37 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
         sub_type = fuel_type
 
         qty_match = re.search(
-            r"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|l|kl|kg|kilograms|m3|scm)?",
+            rf"(?:quantity|qty|volume|fuel\s*supplied)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*({_FUEL_UNIT}\b)?",
             text,
             re.IGNORECASE,
         )
         if not qty_match:
             qty_match = re.search(
-                r"([\d,]+(?:\.\d+)?)\s*(litres|liters|litre|liter|kl|kg|kilograms|m3|scm)\b",
+                rf"([\d,]+(?:\.\d+)?)\s*({_FUEL_UNIT})\b",
                 text,
                 re.IGNORECASE,
             )
             if qty_match:
                 fallback_used = True
         quantity = _parse_number(qty_match.group(1)) if qty_match else None
+        if _reject_unrecognized_unit(qty_match, warnings):
+            quantity = None
         default_fuel_unit = "kg" if fuel_type == "lpg" else ("m3" if fuel_type == "natural_gas" else "litre")
-        raw_u = (qty_match.group(2) or default_fuel_unit).lower() if qty_match else default_fuel_unit
-        if raw_u in {"kl"}:
-            unit = "kL"
-        elif raw_u in {"kg", "kilograms"}:
-            unit = "kg"
-        elif raw_u in {"m3", "scm"}:
-            unit = "m3"
-        else:
-            unit = "litre"
+        raw_u = (qty_match.group(2) or default_fuel_unit) if qty_match else default_fuel_unit
+        unit = normalize_unit(raw_u)
 
     else:
         fuel_type = None
         if "recycled steel" in lower:
             mat_type = "recycled_steel"
-        elif "steel" in lower or "iron" in lower or "ms rod" in lower or "sheet" in lower:
-            mat_type = "steel"
         elif "plastic" in lower or "polypropylene" in lower or "hdpe" in lower or "pvc" in lower or "polymer" in lower:
             mat_type = "plastic"
         elif "aluminum" in lower or "aluminium" in lower:
             mat_type = "aluminum"
         elif "copper" in lower:
             mat_type = "copper"
+        elif "steel" in lower or "iron" in lower or "ms rod" in lower:
+            mat_type = "steel"
         elif "packaging" in lower or "carton" in lower or "corrugated" in lower or "box" in lower:
             mat_type = "packaging"
         else:
@@ -335,17 +371,19 @@ def deterministic_parse_invoice(raw_text: str) -> ExtractedInvoiceData:
             sub_type = mat_type
 
             qty_match = re.search(
-                r"(?:quantity|qty|net\s*weight|weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*(kg|kilograms|tonnes|tonne|mt|tons)?",
+                rf"(?:quantity|qty|net\s*weight|weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)\s*({_MASS_UNIT}\b)?",
                 text,
                 re.IGNORECASE,
             )
             if not qty_match:
-                qty_match = re.search(r"([\d,]+(?:\.\d+)?)\s*(kg|tonnes|tonne|mt)\b", text, re.IGNORECASE)
+                qty_match = re.search(rf"([\d,]+(?:\.\d+)?)\s*({_MASS_UNIT})\b", text, re.IGNORECASE)
                 if qty_match:
                     fallback_used = True
             quantity = _parse_number(qty_match.group(1)) if qty_match else None
-            raw_u = (qty_match.group(2) or "kg").lower() if qty_match else "kg"
-            unit = "tonne" if raw_u in {"tonne", "tonnes", "mt", "tons"} else "kg"
+            if _reject_unrecognized_unit(qty_match, warnings):
+                quantity = None
+            raw_u = (qty_match.group(2) or "kg") if qty_match else "kg"
+            unit = normalize_unit(raw_u)
 
     # Compute heuristic confidence
     score = 0.55
@@ -404,6 +442,12 @@ def _validate_llm_output(parsed: Any, extraction_method: str) -> Optional[Extrac
         return None
     if not is_unit_compatible_with_activity(act_type, norm_unit):
         return None
+    # Mass and volume cannot be interconverted without a documented density.
+    fuel = parsed.get("fuelType") or parsed.get("subType")
+    fuel_units = {"diesel": {"litre", "kL"}, "petrol": {"litre", "kL"},
+                  "lpg": {"kg", "g", "tonne"}, "natural_gas": {"m3"}}
+    if act_type == "fuel" and isinstance(fuel, str) and fuel in fuel_units and norm_unit not in fuel_units[fuel]:
+        return None
 
     qty = parsed.get("quantity")
     if qty is not None:
@@ -411,6 +455,11 @@ def _validate_llm_output(parsed: Any, extraction_method: str) -> Optional[Extrac
             return None
 
     clean: Dict[str, Any] = dict(parsed)
+    billing_month = clean.get("billingMonth")
+    if billing_month is not None:
+        if not isinstance(billing_month, str) or not CANONICAL_PERIOD_RE.match(billing_month.strip()):
+            return None
+        clean["billingMonth"] = billing_month.strip()
     clean["unit"] = norm_unit
     clean["extractionMethod"] = extraction_method
     try:

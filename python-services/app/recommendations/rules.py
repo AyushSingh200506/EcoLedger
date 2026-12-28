@@ -44,7 +44,7 @@ class RecommendationCandidate(BaseModel):
     estimatedInvestment: float
     annualCostSavings: float
     annualEmissionReduction: float  # kgCO2e/year
-    paybackMonths: float
+    paybackMonths: Optional[float] = None
     roiPct: float
     feasibilityScore: float  # 0-100
     priorityScore: float = 0.0
@@ -145,6 +145,8 @@ def _evaluate_measure(
     plastic_ef: float,
     steel_savings_per_kg_inr: float,
     payback_cap_months: Optional[float],
+    using_fallback_elec_rate: bool = False,
+    using_fallback_diesel_rate: bool = False,
 ) -> RecommendationCandidate:
     annual_elec_kwh = monthly_elec_kwh * 12.0
     annual_diesel_l = monthly_diesel_l * 12.0
@@ -268,7 +270,7 @@ def _evaluate_measure(
     capex = capex_triple.likely
     cost_saved = saving_triple.likely
     co2_saved = co2_triple.likely
-    payback = round((capex / cost_saved) * 12.0, 1) if cost_saved > 0 else 99.0
+    payback = round((capex / cost_saved) * 12.0, 1) if cost_saved > 0 else (0.0 if capex == 0 else None)
     roi = round((cost_saved / capex) * 100.0, 1) if capex > 0 else 0.0
 
     uncertainty = simulate_measure_uncertainty(
@@ -325,6 +327,30 @@ def _evaluate_measure(
             sourceDisplay=format_source_display(ef_triple.source),
         ),
     ]
+    if using_fallback_elec_rate and measure.id in ("LED_RETROFIT", "MACHINE_VFD_OPT", "ROOFTOP_SOLAR", "PREVENTIVE_MAINTENANCE"):
+        assumption_details.append(
+            AssumptionDetail(
+                parameter="Electricity Tariff (Fallback)",
+                low=elec_rate,
+                likely=elec_rate,
+                high=elec_rate,
+                unit="INR/kWh",
+                source="TODO_VERIFY",
+                sourceDisplay=f"ASSUMPTION: illustrative electricity price per kWh fallback ({elec_rate} INR/kWh) when invoice cost is omitted",
+            )
+        )
+    if using_fallback_diesel_rate and measure.id in ("DIESEL_GEN_REDUCTION", "PREVENTIVE_MAINTENANCE"):
+        assumption_details.append(
+            AssumptionDetail(
+                parameter="Diesel Price (Fallback)",
+                low=diesel_rate,
+                likely=diesel_rate,
+                high=diesel_rate,
+                unit="INR per litre",
+                source="TODO_VERIFY",
+                sourceDisplay=f"ASSUMPTION: illustrative diesel price per litre fallback ({diesel_rate} INR/litre) when invoice cost is omitted",
+            )
+        )
 
     return RecommendationCandidate(
         code=measure.id,
@@ -339,6 +365,7 @@ def _evaluate_measure(
         roiPct=roi,
         feasibilityScore=measure.feasibilityScore,
         group=measure.group,
+        excludes=measure.excludes,
         reductionFraction=reduction_fraction,
         ranges=uncertainty.ranges,
         probabilityPaybackUnderCap=uncertainty.probabilityPaybackUnderCap,
@@ -374,14 +401,16 @@ def generate_candidates_with_meta(
     steel_recycled_ef = resolved["steelRecycledKgPerKg"]
     plastic_ef = resolved["plasticKgPerKg"]
 
+    using_fallback_elec_rate = not (monthly_electricity_kwh > 0 and monthly_electricity_cost_inr > 0)
+    using_fallback_diesel_rate = not (monthly_diesel_litres > 0 and monthly_diesel_cost_inr > 0)
     elec_rate = (
         (monthly_electricity_cost_inr / monthly_electricity_kwh)
-        if monthly_electricity_kwh > 0 and monthly_electricity_cost_inr > 0
+        if not using_fallback_elec_rate
         else DEFAULT_ELEC_TARIFF_INR
     )
     diesel_rate = (
         (monthly_diesel_cost_inr / monthly_diesel_litres)
-        if monthly_diesel_litres > 0 and monthly_diesel_cost_inr > 0
+        if not using_fallback_diesel_rate
         else DEFAULT_DIESEL_TARIFF_INR
     )
 
@@ -413,6 +442,8 @@ def generate_candidates_with_meta(
                 plastic_ef=plastic_ef,
                 steel_savings_per_kg_inr=steel_savings_per_kg_inr,
                 payback_cap_months=payback_cap_months,
+                using_fallback_elec_rate=using_fallback_elec_rate,
+                using_fallback_diesel_rate=using_fallback_diesel_rate,
             )
         )
 

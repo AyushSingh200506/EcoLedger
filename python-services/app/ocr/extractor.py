@@ -36,6 +36,7 @@ def extract_text_from_bytes(
     # 2. PDF documents
     if ext == ".pdf" or "pdf" in mime:
         text_chunks = []
+        engine = "pdfplumber"
         if pdfplumber is not None:
             try:
                 with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
@@ -47,6 +48,7 @@ def extract_text_from_bytes(
                 pass
 
         if not text_chunks and PdfReader is not None:
+            engine = "pypdf"
             try:
                 reader = PdfReader(io.BytesIO(file_bytes))
                 for page in reader.pages:
@@ -58,7 +60,7 @@ def extract_text_from_bytes(
 
         combined = "\n".join(text_chunks).strip()
         if combined:
-            return combined, "pdfplumber", None
+            return combined, engine, None
         return (
             "",
             "pdf_scanned",

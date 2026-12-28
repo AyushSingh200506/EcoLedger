@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { createModel } = require('../config/createModel');
+const { PERIOD_REGEX } = require('../utils/validation');
 
 const calculationSchema = new mongoose.Schema(
   {
@@ -31,6 +32,9 @@ const calculationSchema = new mongoose.Schema(
       sourceReference: { type: String, default: null },
       sourceStatus: { type: String, default: null },
       verificationStatus: { type: String, default: null },
+      geographicProxy: { type: Boolean, default: false },
+      ambiguousSelection: { type: Boolean, default: false },
+      ambiguousCodes: { type: [String], default: [] },
       dataQuality: { type: String, default: null },
     },
     emissions: {
@@ -39,7 +43,8 @@ const calculationSchema = new mongoose.Schema(
     },
     calculationMethod: { type: String, default: 'activity_based' },
     dataQuality: { type: String, enum: ['activity_based', 'estimated', 'supplier_specific'], default: 'activity_based' },
-    reportingPeriod: { type: String, required: true, index: true },
+    revisions: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    reportingPeriod: { type: String, required: true, trim: true, match: PERIOD_REGEX, index: true },
     calculatedAt: { type: Date, default: Date.now },
   },
   { timestamps: true }
@@ -48,4 +53,12 @@ const calculationSchema = new mongoose.Schema(
 calculationSchema.index({ organizationId: 1, activityId: 1 }, { unique: true });
 calculationSchema.index({ organizationId: 1, reportingPeriod: 1, status: 1 });
 
-module.exports = createModel('Calculation', calculationSchema);
+module.exports = createModel('Calculation', calculationSchema, (doc) => {
+  if (!doc.reportingPeriod || typeof doc.reportingPeriod !== 'string' || !PERIOD_REGEX.test(doc.reportingPeriod.trim())) {
+    const err = new Error('reportingPeriod must be in YYYY-MM format (month 01-12)');
+    err.name = 'ValidationError';
+    err.status = 400;
+    throw err;
+  }
+  doc.reportingPeriod = doc.reportingPeriod.trim();
+});
