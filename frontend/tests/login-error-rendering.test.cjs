@@ -20,6 +20,7 @@ function renderLogin(failure) {
     'react-router-dom': { Link: 'a', useNavigate: () => () => {} },
     'lucide-react': { Leaf: 'span', Sparkles: 'span', ArrowRight: 'span' },
     '../context/AuthContext': { useAuth: () => ({ login: reject, demoLogin: reject }) },
+    '../utils/authErrorMessage': require('../src/utils/authErrorMessage.js'),
   };
   const file = path.join(__dirname, '../src/pages/Login.jsx');
   const { code } = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'jsx', format: 'cjs' });

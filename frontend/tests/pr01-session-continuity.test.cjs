@@ -94,6 +94,22 @@ test('API base URL defaults to the Vite proxy and accepts a production URL witho
     '/api/v1/auth/demo');
 });
 
+test('refresh uses the full API prefix for a configured backend origin', async () => {
+  const axios = require('axios');
+  for (const configured of ['https://api.example.com/', 'https://api.example.com/api/']) {
+    const calls = [];
+    const { api, createdConfig } = loadApiModule(config => {
+      calls.push(config);
+      return { data: { accessToken: 'fixture-token' } };
+    }, createStorage().api, configured);
+    await api.refreshAccessToken();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].withCredentials, true);
+    assert.equal(axios.getUri({ baseURL: createdConfig.baseURL, url: calls[0].url }),
+      'https://api.example.com/api/v1/auth/refresh');
+  }
+});
+
 function mountAuthProvider(apiClient, storageApi) {
   const state = [];
   const effects = [];
