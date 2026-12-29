@@ -32,7 +32,7 @@ import { geographicProxyLabel, getPlainFactorName } from '../utils/factorLabels'
 const SCOPE_COLORS = ['#f59e0b', '#3b82f6', '#10b981'];
 
 export default function Dashboard() {
-  const { selectedPeriod } = useAuth();
+  const { selectedPeriod, basePath = '' } = useAuth();
   const [summary, setSummary] = useState(null);
   const [periodActivities, setPeriodActivities] = useState([]);
   const [trends, setTrends] = useState([]);
@@ -146,13 +146,13 @@ export default function Dashboard() {
         </div>
         <div className="flex flex-wrap gap-2.5">
           <Link
-            to="/activities"
+            to={`${basePath}/activities`}
             className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg shadow-sm transition"
           >
             <UploadCloud className="w-4 h-4" /> Add Activity / Upload Bill
           </Link>
           <Link
-            to="/reports"
+            to={`${basePath}/reports`}
             className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-sm font-medium rounded-lg transition"
           >
             <FileDown className="w-4 h-4" /> Export Report
@@ -388,7 +388,7 @@ export default function Dashboard() {
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Flame className="w-4 h-4 text-amber-500 shrink-0" /> Top 3 Emission Hotspots
             </h2>
-            <Link to="/analytics" className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
+            <Link to={`${basePath}/analytics`} className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
               Full Analytics →
             </Link>
           </div>
@@ -425,7 +425,7 @@ export default function Dashboard() {
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Package className="w-4 h-4 text-emerald-600 shrink-0" /> Top Recommended Actions
             </h2>
-            <Link to="/recommendations" className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
+            <Link to={`${basePath}/recommendations`} className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
               View All & Optimize →
             </Link>
           </div>

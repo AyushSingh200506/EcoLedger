@@ -71,12 +71,66 @@ async function stopChildProcess(child) {
   });
 }
 
+export async function startPython({ internalServiceSecret } = {}) {
+  const pythonDir = path.join(REPO_ROOT, 'python-services');
+  const candidates = [
+    path.join(REPO_ROOT, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'),
+    path.join(pythonDir, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'),
+  ];
+  const pythonExe = candidates.find((p) => fs.existsSync(p)) || (process.platform === 'win32' ? 'py' : 'python3');
+  const port = await getFreePort();
+  const baseArgs = pythonExe === 'py' ? ['-3', '-m', 'uvicorn'] : ['-m', 'uvicorn'];
+
+  let logs = '';
+  const child = spawn(
+    pythonExe,
+    [...baseArgs, 'app.main:app', '--host', '127.0.0.1', '--port', String(port)],
+    {
+      cwd: pythonDir,
+      env: {
+        ...process.env,
+        APP_ENV: 'test',
+        INTERNAL_SERVICE_SECRET: internalServiceSecret || crypto.randomBytes(32).toString('hex'),
+        GEMINI_API_KEY: '',
+        OPENAI_API_KEY: '',
+        LLM_API_KEY: '',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
+  child.stdout.on('data', (c) => { logs += c.toString(); });
+  child.stderr.on('data', (c) => { logs += c.toString(); });
+
+  try {
+    await waitForHttpReady(
+      `http://127.0.0.1:${port}/ready`,
+      async (res) => res.status === 200,
+      25_000,
+      child
+    );
+  } catch (err) {
+    await stopChildProcess(child);
+    throw new Error(`Python failed to start: ${err.message}\nLogs:\n${logs}`);
+  }
+
+  return {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    async stop() {
+      await stopChildProcess(child);
+    },
+  };
+}
+
 export async function startBackend({
   nodeEnv = 'development',
   demoMode = true,
   disableRateLimit = true,
   jwtExpiresIn = '1d',
   clientUrl,
+  pythonServiceUrl,
+  internalServiceSecret,
+  seedFactors = false,
 } = {}) {
   const port = await getFreePort();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecoledger-e2e-'));
@@ -121,6 +175,17 @@ export async function startBackend({
     }
     env.MONGODB_URI = prodUri;
   }
+  const shouldSeedLocal = seedFactors && nodeEnv !== 'production';
+  if (shouldSeedLocal) {
+    const seedPath = path.join(REPO_ROOT, 'seed', 'emission-factors.json');
+    const rawFactors = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
+    const emissionfactors = rawFactors.map((item) => ({
+      ...item,
+      _id: crypto.randomBytes(12).toString('hex'),
+      status: 'active',
+    }));
+    fs.writeFileSync(dbFile, JSON.stringify({ emissionfactors }, null, 2), 'utf8');
+  }
   Object.assign(env, {
     NODE_ENV: nodeEnv,
     PORT: String(port),
@@ -129,14 +194,14 @@ export async function startBackend({
     JWT_EXPIRES_IN: jwtExpiresIn,
     JWT_ACCESS_SECRET: crypto.randomBytes(32).toString('hex'),
     JWT_REFRESH_SECRET: crypto.randomBytes(32).toString('hex'),
-    INTERNAL_SERVICE_SECRET: crypto.randomBytes(32).toString('hex'),
+    INTERNAL_SERVICE_SECRET: internalServiceSecret || crypto.randomBytes(32).toString('hex'),
     LOCAL_DB_FILE: dbFile,
     DEV_SECRETS_FILE: devSecretsFile,
     UPLOAD_DIR: uploadsDir,
     REPORT_DIR: reportsDir,
-    PYTHON_SERVICE_URL: 'http://127.0.0.1:19999',
-    USE_IN_MEMORY_DB: nodeEnv === 'production' ? 'false' : 'true',
-    DISABLE_DB_PERSIST: nodeEnv === 'production' ? 'false' : 'true',
+    PYTHON_SERVICE_URL: pythonServiceUrl || 'http://127.0.0.1:19999',
+    USE_IN_MEMORY_DB: nodeEnv === 'production' || shouldSeedLocal ? 'false' : 'true',
+    DISABLE_DB_PERSIST: nodeEnv === 'production' || shouldSeedLocal ? 'false' : 'true',
   });
   if (clientUrl) {
     env.CLIENT_URL = clientUrl;
@@ -328,18 +393,29 @@ export async function startHttpsProxy({ backendPort, vitePort, port: requestedPo
 export async function startTestStack(options = {}) {
   const vitePort = await getFreePort();
   const viteOrigin = `http://127.0.0.1:${vitePort}`;
+  let python = null;
+  let internalSecret = options.internalServiceSecret;
+  if (options.withPython) {
+    internalSecret = internalSecret || crypto.randomBytes(32).toString('hex');
+    python = await startPython({ internalServiceSecret: internalSecret });
+  }
   const backend = await startBackend({
     clientUrl: options.clientUrl ?? viteOrigin,
+    pythonServiceUrl: python?.url,
+    internalServiceSecret: internalSecret,
+    seedFactors: Boolean(options.seedFactors ?? options.withPython),
     ...options,
   });
   const vite = await startVite({ backendPort: backend.port, port: vitePort });
   return {
+    python,
     backend,
     vite,
     baseUrl: vite.url,
     async stop() {
       await vite.stop();
       await backend.stop();
+      if (python) await python.stop();
     },
   };
 }

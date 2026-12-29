@@ -58,7 +58,9 @@ export default function Analytics() {
     await refreshSession();
     await reload(true);
     setMsg('Updated monthly production units and recalculated carbon intensity without changing total emissions.');
-    } catch { setActionError('Could not update production. Please retry.'); }
+    } catch (err) {
+      setActionError(err?.response?.data?.isDemoReadOnly ? err.response.data.error : 'Could not update production. Please retry.');
+    }
   };
 
   const handleRecalculate = async () => {
@@ -68,7 +70,9 @@ export default function Analytics() {
     await api.post('/calculations/run', { period: selectedPeriod, recalculate: true });
     await reload(true);
     setMsg('Recalculated emissions for selected period using active emission factor versions.');
-    } catch { setActionError('Recalculation failed. Please retry.'); }
+    } catch (err) {
+      setActionError(err?.response?.data?.isDemoReadOnly ? err.response.data.error : 'Recalculation failed. Please retry.');
+    }
   };
 
   return (

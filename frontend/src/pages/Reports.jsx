@@ -6,6 +6,7 @@ import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerif
 import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
 import { geographicProxyLabels } from '../utils/factorLabels';
 import { isPdfBlob } from '../utils/pdfDownload';
+import { formatShareExpiry } from '../utils/shareExpiry';
 
 function formatPassportDate(report) {
   const raw = report?.generatedAt || report?.createdAt;
@@ -122,8 +123,10 @@ export default function Reports() {
         await loadPreview(targetPeriod);
         setRegeneratedMsg('Passport regenerated');
       }
-    } catch {
-      if (requests.mounted) setRegeneratedMsg('Passport generation failed. Please retry.');
+    } catch (err) {
+      if (requests.mounted) {
+        setRegeneratedMsg(err?.response?.data?.isDemoReadOnly ? err.response.data.error : 'Passport generation failed. Please retry.');
+      }
     } finally {
       setBusy(false);
     }
@@ -194,14 +197,25 @@ export default function Reports() {
         setShareNotice({ reportId, message: 'The link was created, but its URL was unavailable. Create a new link to retry.' });
         return;
       }
-      const link = { sharePath: data.sharePath, expiresAt: data.expiresAt, token: data.token };
+      const link = {
+        id: data.id || null,
+        sharePath: data.sharePath,
+        createdAt: data.createdAt || null,
+        expiresAt: data.expiresAt,
+        token: data.token,
+      };
       setCreatedLinks(prev => ({
         ...prev, [reportId]: [link, ...(prev[reportId] || []).filter(item => item.sharePath !== link.sharePath)],
       }));
       setShareNotice({ reportId, message: 'Share link created successfully.' });
       await loadReports().catch(() => {});
-    } catch {
-      setShareNotice({ reportId, message: 'Could not create the share link. Please retry.' });
+    } catch (err) {
+      setShareNotice({
+        reportId,
+        message: err?.response?.data?.isDemoReadOnly
+          ? err.response.data.error
+          : 'Could not create the share link. Please retry.',
+      });
     }
   };
 
@@ -377,7 +391,13 @@ export default function Reports() {
           reports.map((r) => {
             const recentLinks = createdLinks[r._id] || [];
             const shares = (sharesByReport[r._id] || []).filter(
-              s => !recentLinks.some(link => link.expiresAt === s.expiresAt && !s.revokedAt)
+              (s) =>
+                !recentLinks.some(
+                  (link) =>
+                    !s.revokedAt &&
+                    ((link.id && s._id && String(link.id) === String(s._id)) ||
+                      link.expiresAt === s.expiresAt)
+                )
             );
             return (
               <div key={r._id} className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm space-y-3">
@@ -419,7 +439,7 @@ export default function Reports() {
                         <div key={link.sharePath} className="space-y-1.5">
                           <div className="font-mono text-emerald-800 break-all">{url}</div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-slate-500">Expires {new Date(link.expiresAt).toLocaleDateString()}</span>
+                            <span className="text-slate-500">Expires {formatShareExpiry(link.expiresAt)}</span>
                             <button type="button" onClick={() => handleCopyLink(r._id, link.sharePath)}
                               className="text-emerald-800 font-medium underline">Copy Link</button>
                             <a href={url} target="_blank" rel="noreferrer"
@@ -454,7 +474,7 @@ export default function Reports() {
                               </span>
                             )}{' '}
                             <span className="text-slate-500">
-                              (expires {new Date(s.expiresAt).toLocaleDateString()}
+                              (expires {formatShareExpiry(s.expiresAt)}
                               {isRevoked ? ' · Revoked' : isExpired ? ' · Expired' : ''})
                             </span>
                           </div>

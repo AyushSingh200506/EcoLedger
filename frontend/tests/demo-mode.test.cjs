@@ -5,90 +5,185 @@ const fs = require('node:fs');
 const { buildSync, transformSync } = require('esbuild');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { MemoryRouter } = require('react-router-dom');
+const { MemoryRouter, Route, Routes } = require('react-router-dom');
 
-const file = path.join(__dirname, '../src/pages/DemoMode.jsx');
-const bundle = buildSync({ entryPoints: [file], bundle: true, platform: 'node',
-  format: 'cjs', packages: 'external', write: false, metafile: true });
-function loadDemo(overrides = {}) {
+const demoFile = path.join(__dirname, '../src/pages/DemoMode.jsx');
+const appFile = path.join(__dirname, '../src/App.jsx');
+const sampleFile = path.join(__dirname, '../src/data/demoSample.js');
+
+const demoBundle = buildSync({
+  entryPoints: [demoFile],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  packages: 'external',
+  define: { 'import.meta.env': '{}' },
+  write: false,
+  metafile: true,
+});
+
+const sampleBundle = buildSync({
+  entryPoints: [sampleFile],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  packages: 'external',
+  write: false,
+  metafile: true,
+});
+
+function loadModule(bundle, overrides = {}) {
   const mod = { exports: {} };
   new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(
-    mod, mod.exports, id => overrides[id] || require(id));
+    mod,
+    mod.exports,
+    (id) => overrides[id] || require(id)
+  );
   return mod.exports;
 }
 
-test('demo uses only bundled sample data and renders its public entry', () => {
-  const inputs = Object.keys(bundle.metafile.inputs);
-  assert.ok(inputs.every(input => !/services[\\/]api|AuthContext|localModel/.test(input)));
-  const { default: DemoMode } = loadDemo();
-  const html = renderToStaticMarkup(React.createElement(MemoryRouter, null, React.createElement(DemoMode)));
-  assert.match(html, /Demo Mode – Sample Data/);
-  assert.match(html, /Cedar Forge Sample Works/);
-  assert.match(html, /Carbon footprint dashboard/);
-  assert.match(html, /href="\/login"/);
-});
+test('DemoMode reuses the original Layout component with sidebar nav scoped under /demo and demo badge', () => {
+  const inputs = Object.keys(demoBundle.metafile.inputs);
+  assert.ok(inputs.some((input) => /components[\\/]Layout\.jsx/.test(input)), 'DemoMode must reuse Layout.jsx');
+  assert.ok(inputs.some((input) => /data[\\/]demoSample\.js/.test(input)), 'DemoMode must load static demoSample.js');
 
-test('sample sections render read-only invoices, analytics and budget scenarios', () => {
-  const { DemoPanel } = loadDemo();
-  const render = (section, budget) => renderToStaticMarkup(React.createElement(DemoPanel, { section, budget }));
-  assert.match(render('Invoices'), /disabled=""/);
-  assert.match(render('Invoices'), /SAMPLE-101/);
-  assert.match(render('Analytics'), /Monthly emissions trend/);
-  assert.match(render('Recommendations'), /Repair compressed-air leaks/);
-  assert.match(render('Optimizer', 0), /No actions fit this budget/);
-  assert.match(render('Optimizer', 100000), /Source more recycled steel/);
-  assert.doesNotMatch(render('Recommendations'), /<button/);
-});
-
-test('demo navigation persists sections in URL query parameters without an authentication call', () => {
-  const { default: DemoMode } = loadDemo();
-  const cases = [
-    ['/demo', 'Overview', /Carbon footprint dashboard/],
-    ['/demo?section=invoices', 'Invoices', /Sample invoice ledger/],
-    ['/demo?section=Analytics', 'Analytics', /Monthly emissions trend/],
-    ['/demo?section=recommendations', 'Recommendations', /Sample recommendations/],
-    ['/demo?section=optimizer', 'Optimizer', /Illustrative budget optimizer/],
-  ];
-  for (const [entry, section, heading] of cases) {
-    const html = renderToStaticMarkup(
-      React.createElement(MemoryRouter, { initialEntries: [entry] }, React.createElement(DemoMode))
-    );
-    assert.match(html, heading);
-    assert.match(
-      html,
-      new RegExp(`aria-current="page"[^>]*>${section}<`)
-    );
-  }
-  const overviewHtml = renderToStaticMarkup(
-    React.createElement(MemoryRouter, { initialEntries: ['/demo'] }, React.createElement(DemoMode))
+  const { default: DemoMode } = loadModule(demoBundle);
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/demo'] },
+      React.createElement(
+        Routes,
+        null,
+        React.createElement(
+          Route,
+          { path: '/demo', element: React.createElement(DemoMode) },
+          React.createElement(Route, { index: true, element: React.createElement('h1', null, 'Carbon Footprint Dashboard') })
+        )
+      )
+    )
   );
-  for (const slug of ['invoices', 'analytics', 'recommendations', 'optimizer']) {
-    assert.match(overviewHtml, new RegExp(`href="/demo\\?section=${slug}"`));
+
+  assert.match(html, /Demo Mode · Sample Data/);
+  assert.match(html, /Cedar Forge Precision Works/);
+  assert.match(html, /Exit Demo/);
+  for (const slug of ['activities', 'documents', 'analytics', 'recommendations', 'simulator', 'reports', 'profile']) {
+    assert.match(html, new RegExp(`href="/demo/${slug}"`));
   }
 });
 
-test('the public demo route does not mount the session provider; login still does', () => {
-  const appFile = path.join(__dirname, '../src/App.jsx');
+test('static demo sample responder serves all dashboard/app sections, simulations, and rejects writes as read-only', async () => {
+  const { handleDemoApiRequest } = loadModule(sampleBundle);
+
+  const summaryRes = await handleDemoApiRequest({ method: 'get', url: '/calculations/summary?period=2026-05' });
+  assert.equal(summaryRes.status, 200);
+  assert.ok(summaryRes.data.total > 0);
+  assert.equal(summaryRes.data.hasUnverifiedFactors, true);
+  assert.equal(summaryRes.data.hasGeographicProxies, true);
+
+  const activitiesRes = await handleDemoApiRequest({ method: 'get', url: '/activities?period=2026-05' });
+  assert.equal(activitiesRes.status, 200);
+  assert.equal(activitiesRes.data.length, 5);
+
+  const filteredActivities = await handleDemoApiRequest({ method: 'get', url: '/activities?period=2026-05&scope=2' });
+  assert.equal(filteredActivities.data.length, 1);
+
+  for (const endpoint of [
+    '/calculations/trends',
+    '/calculations/breakdown?period=2026-05',
+    '/calculations/intensity?period=2026-05',
+    '/calculations/factors',
+    '/documents',
+    '/recommendations?period=2026-05',
+    '/recommendations/investments/all',
+    '/reports',
+    '/reports/preview?period=2026-05',
+    '/reports/demo-passport-2026-05/shares',
+    '/organizations/me/members',
+  ]) {
+    const res = await handleDemoApiRequest({ method: 'get', url: endpoint });
+    assert.equal(res.status, 200, `Expected 200 for ${endpoint}`);
+  }
+
+  const simRes = await handleDemoApiRequest({
+    method: 'post',
+    url: '/recommendations/simulate',
+    data: { period: '2026-05', electricityReductionPct: 20, dieselReductionPct: 50, materialSubstitutionPct: 50, solarGenerationKwh: 1000 },
+  });
+  assert.equal(simRes.status, 200);
+  assert.ok(simRes.data.projectedTotalKg < simRes.data.baselineTotalKg);
+
+  const optRes = await handleDemoApiRequest({
+    method: 'post',
+    url: '/recommendations/optimize',
+    data: { period: '2026-05', budget: 100000, mode: 'max_co2', maxPaybackMonths: 48 },
+  });
+  assert.equal(optRes.status, 200);
+  assert.ok(optRes.data.selectedActions.length > 0);
+
+  for (const writeReq of [
+    { method: 'post', url: '/activities', data: {} },
+    { method: 'delete', url: '/activities/demo-act-0501' },
+    { method: 'post', url: '/documents/upload' },
+    { method: 'put', url: '/organizations/me', data: {} },
+    { method: 'post', url: '/calculations/run', data: {} },
+    { method: 'post', url: '/recommendations/generate', data: {} },
+    { method: 'patch', url: '/recommendations/rec-1/status', data: { status: 'accepted' } },
+    { method: 'post', url: '/reports/generate', data: {} },
+    { method: 'post', url: '/reports/demo-passport-2026-05/share' },
+    { method: 'get', url: '/reports/demo-passport-2026-05/download' },
+  ]) {
+    await assert.rejects(
+      () => handleDemoApiRequest(writeReq),
+      (err) => err?.response?.status === 403 && err?.response?.data?.isDemoReadOnly === true
+    );
+  }
+});
+
+test('App routes /demo/* through DemoMode using the real page components without mounting AuthProvider; /login still mounts AuthProvider', () => {
   const { code } = transformSync(fs.readFileSync(appFile, 'utf8'), { loader: 'jsx', format: 'cjs' });
   const router = require('react-router-dom');
-  const { default: DemoMode } = loadDemo();
-  for (const [url, expectedProvider] of [['/demo', false], ['/login', true]]) {
+  const { default: DemoMode } = loadModule(demoBundle);
+
+  for (const [url, expectedProvider, expectedMarker] of [
+    ['/demo', false, /pages\/Dashboard/],
+    ['/demo/activities', false, /pages\/Activities/],
+    ['/demo/analytics', false, /pages\/Analytics/],
+    ['/demo/recommendations', false, /pages\/Recommendations/],
+    ['/demo/simulator', false, /pages\/Simulator/],
+    ['/demo/reports', false, /pages\/Reports/],
+    ['/demo/documents', false, /pages\/Documents/],
+    ['/demo/profile', false, /pages\/CompanyProfile/],
+    ['/login', true, /pages\/Login/],
+  ]) {
     let mounted = false;
     const stubs = {
-      'react-router-dom': { ...router, BrowserRouter: ({ children }) =>
-        React.createElement(router.MemoryRouter, { initialEntries: [url] }, children) },
-      './context/AuthContext': { AuthProvider: ({ children }) => { mounted = true; return children; },
-        useAuth: () => ({}) },
+      'react-router-dom': {
+        ...router,
+        BrowserRouter: ({ children }) =>
+          React.createElement(router.MemoryRouter, { initialEntries: [url] }, children),
+      },
+      './context/AuthContext': {
+        AuthProvider: ({ children }) => {
+          mounted = true;
+          return children;
+        },
+        useAuth: () => ({}),
+      },
       './pages/DemoMode': DemoMode,
+      './services/api': { default: { setDemoHandler: () => {} }, setDemoHandler: () => {} },
     };
     const mod = { exports: {} };
-    new Function('module', 'exports', 'require', code)(mod, mod.exports, id => {
+    new Function('module', 'exports', 'require', code)(mod, mod.exports, (id) => {
       if (stubs[id]) return stubs[id];
+      if (id.startsWith('./pages/') || id.startsWith('./components/')) {
+        return () => React.createElement('p', null, id);
+      }
       if (id.startsWith('./')) return () => React.createElement('p', null, id);
       return require(id);
     });
     const html = renderToStaticMarkup(React.createElement(mod.exports.default));
-    assert.equal(mounted, expectedProvider);
-    assert.match(html, expectedProvider ? /pages\/Login/ : /Demo Mode – Sample Data/);
+    assert.equal(mounted, expectedProvider, `AuthProvider expectation for ${url}`);
+    assert.match(html, expectedMarker, `Page component expectation for ${url}`);
   }
 });

@@ -16,6 +16,7 @@ export default function CompanyProfile() {
   });
   const [members, setMembers] = useState([]);
   const [msg, setMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (organization) {
@@ -35,18 +36,23 @@ export default function CompanyProfile() {
   const handleSave = async (e) => {
     e.preventDefault();
     setMsg('');
-    await api.put('/organizations/me', {
-      name: form.name,
-      address: { city: form.city, state: form.state, country: 'India' },
-      production: {
-        productName: form.productName,
-        unit: form.productUnit,
-        monthlyCapacity: Number(form.monthlyCapacity),
-      },
-      electricityProvider: form.electricityProvider,
-    });
-    await refreshSession();
-    setMsg('Company profile saved.');
+    setErrorMsg('');
+    try {
+      await api.put('/organizations/me', {
+        name: form.name,
+        address: { city: form.city, state: form.state, country: 'India' },
+        production: {
+          productName: form.productName,
+          unit: form.productUnit,
+          monthlyCapacity: Number(form.monthlyCapacity),
+        },
+        electricityProvider: form.electricityProvider,
+      });
+      await refreshSession();
+      setMsg('Company profile saved.');
+    } catch (err) {
+      setErrorMsg(err?.response?.data?.error || 'Could not save company profile. Please retry.');
+    }
   };
 
   return (
@@ -57,6 +63,7 @@ export default function CompanyProfile() {
       </div>
 
       {msg && <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">{msg}</div>}
+      {errorMsg && <div role="alert" className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs">{errorMsg}</div>}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleSave} className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-4">

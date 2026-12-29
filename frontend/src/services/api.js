@@ -17,6 +17,16 @@ let accessToken = null;
 let sessionEpoch = 0;
 let refreshPromise = null;
 let unauthorizedHandler = null;
+let demoHandler = null;
+
+function isDemoLocation() {
+  if (typeof window === 'undefined' || !window.location?.pathname) return true;
+  return window.location.pathname === '/demo' || window.location.pathname.startsWith('/demo/');
+}
+
+api.setDemoHandler = (handler) => {
+  demoHandler = typeof handler === 'function' ? handler : null;
+};
 
 api.setAccessToken = (token) => {
   const next = token || null;
@@ -60,6 +70,10 @@ api.refreshAccessToken = async () => {
 };
 
 api.interceptors.request.use((config) => {
+  if (demoHandler && isDemoLocation()) {
+    config.adapter = (reqConfig) => demoHandler(reqConfig);
+    return config;
+  }
   if (config && config._sessionEpoch === undefined) {
     config._sessionEpoch = sessionEpoch;
   }

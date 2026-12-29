@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import api from './services/api';
 import Layout from './components/Layout';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -36,6 +37,7 @@ function ProtectedRoute({ children }) {
 }
 
 function ApplicationRoutes() {
+  api.setDemoHandler?.(null);
   return (
     <AuthProvider>
         <Routes>
@@ -68,7 +70,17 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/demo" element={<DemoMode />} />
+        <Route path="/demo" element={<DemoMode />}>
+          <Route index element={<Dashboard />} />
+          <Route path="activities" element={<Activities />} />
+          <Route path="documents" element={<Documents />} />
+          <Route path="analytics" element={<Analytics />} />
+          <Route path="recommendations" element={<Recommendations />} />
+          <Route path="simulator" element={<Simulator />} />
+          <Route path="reports" element={<Reports />} />
+          <Route path="profile" element={<CompanyProfile />} />
+          <Route path="*" element={<Navigate to="/demo" replace />} />
+        </Route>
         <Route path="*" element={<ApplicationRoutes />} />
       </Routes>
     </BrowserRouter>

@@ -5,6 +5,7 @@ import api from '../services/api';
 import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
 import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
 import { geographicProxyLabels, pendingFactorNames } from '../utils/factorLabels';
+import { formatShareExpiry } from '../utils/shareExpiry';
 
 export default function Passport() {
   const { token } = useParams();
@@ -84,7 +85,7 @@ export default function Passport() {
             <span>Industry: {passport.industry} ({passport.companySize})</span>
             {passport.location && <span>Location: {passport.location}</span>}
             <span>Generated: {passport.generatedDate}</span>
-            {passport.expiresAt && <span>Link expires: {new Date(passport.expiresAt).toLocaleDateString()}</span>}
+            {passport.expiresAt && <span>Link expires: {formatShareExpiry(passport.expiresAt)}</span>}
           </div>
         </div>
 

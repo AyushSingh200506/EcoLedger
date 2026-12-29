@@ -55,7 +55,9 @@ router.get('/:token', async (req, res, next) => {
 
     res.json({
       ...redactPublicPassportData(report.passportData),
-      expiresAt: link.expiresAt,
+      createdAt: link.createdAt ? new Date(link.createdAt).toISOString() : null,
+      expiresAt: link.expiresAt.toISOString(),
+      validDays: 30,
       readOnly: true,
     });
   } catch (err) {
