@@ -693,18 +693,21 @@ export function getDemoFrontier({ period, maxPaybackMonths = 48 }) {
       r.status !== 'dismissed' &&
       (maxPaybackMonths === null || maxPaybackMonths === undefined || r.paybackMonths <= maxPaybackMonths)
   );
-  const budgets = [0, 20000, 35000, 55000, 80000, 100000, 150000, 205000, 250000];
+  const bestByCapex = new Map([[0, 0]]);
+  for (let mask = 1; mask < (1 << recs.length); mask += 1) {
+    const chosen = recs.filter((_, i) => mask & (1 << i));
+    const capex = chosen.reduce((s, r) => s + r.estimatedInvestment, 0);
+    const co2 = chosen.reduce((s, r) => s + r.annualEmissionReduction, 0);
+    const prev = bestByCapex.get(capex) ?? -1;
+    if (co2 > prev) bestByCapex.set(capex, co2);
+  }
   const points = [];
   let maxCo2 = -1;
-  for (const cap of budgets) {
-    const res = simulateDemoPortfolio({ period, budget: cap, mode: 'max_co2', maxPaybackMonths });
-    if (res.totalAnnualEmissionReductionKg > maxCo2 || cap === 0) {
-      maxCo2 = res.totalAnnualEmissionReductionKg;
-      points.push({ capex: res.totalInvestment, co2Kg: res.totalAnnualEmissionReductionKg });
+  for (const [capex, co2Kg] of [...bestByCapex.entries()].sort((a, b) => a[0] - b[0])) {
+    if (co2Kg > maxCo2 || capex === 0) {
+      maxCo2 = Math.max(maxCo2, co2Kg);
+      points.push({ capex, co2Kg });
     }
-  }
-  if (points.length === 0 || recs.length === 0) {
-    points.push({ capex: 0, co2Kg: 0 });
   }
   return { points };
 }

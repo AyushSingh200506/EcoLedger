@@ -63,7 +63,8 @@ def _verify_internal_secret(x_internal_secret: Optional[str]) -> None:
             status_code=503,
             detail="Service unavailable: INTERNAL_SERVICE_SECRET is too weak or uses a placeholder",
         )
-    if not x_internal_secret or not hmac.compare_digest(x_internal_secret, expected):
+    provided = (x_internal_secret or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(
             status_code=403, detail="Forbidden: invalid internal service secret"
         )

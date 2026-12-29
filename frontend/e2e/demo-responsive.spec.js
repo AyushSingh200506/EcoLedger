@@ -48,6 +48,16 @@ test.describe('EcoLedger Demo Navigation & Responsive Layout (Chromium E2E)', ()
         await sidebar.getByRole('link', { name: route.navLabel }).click();
         await expect(page).toHaveURL(new RegExp(`${route.path.replace('/', '\\/')}$`));
         await expect(page.getByRole('heading', { name: route.heading, exact: true })).toBeVisible();
+        if (route.path === '/demo/recommendations') {
+          await expect(page.getByText('CO₂e vs. CAPEX Pareto Frontier')).toBeVisible();
+          const recSvg = page.locator('svg.recharts-surface').first();
+          await expect(recSvg).toBeVisible();
+          const recBox = await recSvg.boundingBox();
+          expect(recBox.width).toBeGreaterThan(100);
+          expect(recBox.height).toBeGreaterThan(100);
+          await expect(page.locator('path.recharts-line-curve')).toHaveCount(1);
+          expect(await page.locator('svg.recharts-surface circle').count()).toBeGreaterThan(1);
+        }
       }
 
       // Refresh on a deep demo section stays on that section with zero API calls
@@ -68,10 +78,16 @@ test.describe('EcoLedger Demo Navigation & Responsive Layout (Chromium E2E)', ()
       await page.getByRole('button', { name: /Save Profile/i }).click();
       await expect(page.getByRole('alert')).toContainText(/read-only/i);
 
-      // Simulator interactive sliders compute projections client-side with zero API calls
+      // Simulator interactive sliders compute projections and render BarChart SVG client-side with zero API calls
       await sidebar.getByRole('link', { name: 'What-if Simulator' }).click();
       await expect(page.getByRole('heading', { name: 'What-If Decarbonization Simulator' })).toBeVisible();
       await expect(page.getByText('Projected Footprint Cut')).toBeVisible();
+      const simSvg = page.locator('svg.recharts-surface').first();
+      await expect(simSvg).toBeVisible();
+      const simBox = await simSvg.boundingBox();
+      expect(simBox.width).toBeGreaterThan(100);
+      expect(simBox.height).toBeGreaterThan(100);
+      await expect(page.locator('path.recharts-rectangle')).toHaveCount(2);
 
       // Legacy ?section=invoices deep link redirects cleanly to /demo/activities
       await page.goto(`${vite.url}/demo?section=invoices`);

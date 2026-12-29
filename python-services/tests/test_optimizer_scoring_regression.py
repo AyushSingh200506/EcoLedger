@@ -2,6 +2,9 @@
 
 import pytest
 
+from fastapi.testclient import TestClient
+
+from app.main import app
 from app.recommendations.optimizer import (
     OptimizableAction,
     build_pareto_frontier,
@@ -103,3 +106,46 @@ def test_optimizer_enforces_budget_payback_and_group_constraints():
     frontier = build_pareto_frontier(actions, max_payback_months=48)
     assert len(frontier.points) >= 2
     assert all(p.paybackMonths is None or p.paybackMonths <= 48.0 + 1e-6 for p in frontier.points)
+
+
+def test_internal_recommendations_secret_enforcement(monkeypatch):
+    secret = "a-shared-internal-secret-with-32-chars-ok"
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", secret)
+    client = TestClient(app)
+
+    sim_payload = {
+        "baselineScope1Kg": 1000,
+        "baselineScope2Kg": 3000,
+        "baselineScope3Kg": 2000,
+        "electricityReductionPct": 20,
+    }
+    opt_payload = {
+        "budget": 50000,
+        "actions": [
+            {
+                "id": "a1",
+                "title": "LED",
+                "estimatedInvestment": 20000,
+                "annualEmissionReduction": 2500,
+                "annualCostSavings": 40000,
+                "priorityScore": 80,
+            }
+        ],
+    }
+    fr_payload = {"actions": opt_payload["actions"]}
+
+    assert client.get("/health").status_code == 200
+    assert client.get("/ready").status_code == 200
+
+    for path, body in [
+        ("/internal/recommendations/simulate", sim_payload),
+        ("/internal/recommendations/optimize", opt_payload),
+        ("/internal/recommendations/frontier", fr_payload),
+    ]:
+        # Missing or mismatched internal secret rejects with 403
+        assert client.post(path, json=body).status_code == 403
+        assert client.post(path, json=body, headers={"X-Internal-Secret": "wrong-secret"}).status_code == 403
+        # Exact secret (and whitespace-trimmed header) succeeds cleanly
+        assert client.post(path, json=body, headers={"X-Internal-Secret": secret}).status_code == 200
+        assert client.post(path, json=body, headers={"X-Internal-Secret": f" {secret} "}).status_code == 200
