@@ -21,7 +21,7 @@ function createStorage(initial = []) {
   };
 }
 
-function loadApiModule(handler, storageApi) {
+function loadApiModule(handler, storageApi, apiBaseUrl) {
   const reqHandlers = [];
   const resSuccess = [];
   const resError = [];
@@ -66,13 +66,33 @@ function loadApiModule(handler, storageApi) {
   };
 
   const file = path.join(__dirname, '../src/services/api.js');
-  const { code } = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'js', format: 'cjs', sourcefile: file });
+  const { code } = transformSync(fs.readFileSync(file, 'utf8'), {
+    loader: 'js', format: 'cjs', sourcefile: file,
+    define: { 'import.meta.env': JSON.stringify({ VITE_API_BASE_URL: apiBaseUrl }) },
+  });
   const mod = { exports: {} };
   const fn = new Function('module', 'require', 'localStorage', 'window', code);
   const fakeWindow = { location: { href: '/dashboard' } };
   fn(mod, (id) => (id === 'axios' ? mockAxios : require(id)), storageApi, fakeWindow);
   return { api: mod.exports.default, createdConfig, fakeWindow };
 }
+
+test('API base URL defaults to the Vite proxy and accepts a production URL without duplicate slashes', () => {
+  const storage = createStorage();
+  const local = loadApiModule(() => ({}), storage.api);
+  const production = loadApiModule(() => ({}), storage.api, 'https://api.example.com/api/v1///');
+  assert.equal(local.createdConfig.baseURL, '/api/v1');
+  assert.equal(production.createdConfig.baseURL, 'https://api.example.com/api/v1');
+  assert.equal(production.createdConfig.withCredentials, true);
+  assert.equal(production.createdConfig.timeout, 30000);
+  const axios = require('axios');
+  assert.equal(axios.getUri({ baseURL: production.createdConfig.baseURL, url: '/auth/refresh' }),
+    'https://api.example.com/api/v1/auth/refresh');
+  assert.equal(axios.getUri({ baseURL: production.createdConfig.baseURL, url: '/auth/login' }),
+    'https://api.example.com/api/v1/auth/login');
+  assert.equal(axios.getUri({ baseURL: local.createdConfig.baseURL, url: '/auth/demo' }),
+    '/api/v1/auth/demo');
+});
 
 function mountAuthProvider(apiClient, storageApi) {
   const state = [];
