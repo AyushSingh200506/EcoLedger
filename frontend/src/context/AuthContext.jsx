@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import api from '../services/api';
 
-const AuthContext = createContext(null);
+export const AuthContext = createContext(null);
 
 const PERIOD_STORAGE_KEY = (orgId) => (orgId ? `ecoledger_period_${orgId}` : null);
 const isValidPeriod = (value) => typeof value === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
@@ -183,6 +183,8 @@ export function AuthProvider({ children }) {
   return (
     <AuthContext.Provider
       value={{
+        isDemo: false,
+        basePath: '',
         user,
         organization,
         setOrganization,

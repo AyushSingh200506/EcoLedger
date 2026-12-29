@@ -9,7 +9,13 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { logAudit } = require('../services/auditService');
 const { hashShareToken, findPassportLinkByToken } = require('../services/passportToken');
 const { getLatestPeriod } = require('../services/calculationService');
-const { buildPassportData, generateCarbonReportPdf, NOT_VERIFIED_NOTICE, ROADMAP_DISCLAIMER } = require('../services/reportService');
+const {
+  buildPassportData,
+  generateCarbonReportPdf,
+  resolveReportPdf,
+  NOT_VERIFIED_NOTICE,
+  ROADMAP_DISCLAIMER,
+} = require('../services/reportService');
 const {
   parsePeriodParam,
   parseObjectIdParam,
@@ -21,11 +27,21 @@ const {
 const router = express.Router();
 router.use(authenticate);
 
+const SHARE_LINK_TTL_DAYS = 30;
+const SHARE_LINK_TTL_MS = SHARE_LINK_TTL_DAYS * 24 * 60 * 60 * 1000;
+
 function serializePublicReport(report) {
   if (!report) return report;
   const obj = typeof report.toObject === 'function' ? report.toObject() : { ...report };
   delete obj.filePath;
+  delete obj.pdfData;
   return obj;
+}
+
+function toIsoTimestamp(value) {
+  if (!value) return null;
+  const dt = value instanceof Date ? value : new Date(value);
+  return Number.isFinite(dt.getTime()) ? dt.toISOString() : null;
 }
 
 router.post('/generate', requireRole('owner', 'manager'), async (req, res, next) => {
@@ -172,14 +188,21 @@ router.get('/:id/download', async (req, res, next) => {
     const reportId = parseObjectIdParam(req.params.id, 'reportId');
     const report = await Report.findOne({ _id: reportId, organizationId: req.organizationId }).lean();
     if (!report) return res.status(404).json({ error: 'Report not found' });
-    const resolvedFilePath = report.filePath ? path.resolve(String(report.filePath)) : '';
-    if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
+
+    const resolved = await resolveReportPdf(report);
+    if (!resolved) {
       return res.status(404).json({ error: 'Report PDF file not found on disk' });
     }
+
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename="Supplier-Carbon-Passport-${report.reportingPeriod}.pdf"`);
-    const readStream = fs.createReadStream(resolvedFilePath);
+    if (resolved.buffer) {
+      res.setHeader('Content-Length', resolved.buffer.length);
+      return res.send(resolved.buffer);
+    }
+
+    const readStream = fs.createReadStream(resolved.filePath);
     readStream.on('error', (streamErr) => {
       if (!res.headersSent) next(streamErr);
       else res.destroy(streamErr);
@@ -201,7 +224,8 @@ router.post('/:id/share', requireRole('owner', 'manager'), async (req, res, next
     }
 
     const rawToken = crypto.randomBytes(24).toString('hex');
-    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const createdAt = new Date();
+    const expiresAt = new Date(createdAt.getTime() + SHARE_LINK_TTL_MS);
     const link = await PassportLink.create({
       token: hashShareToken(rawToken),
       organizationId: req.organizationId,
@@ -221,10 +245,13 @@ router.post('/:id/share', requireRole('owner', 'manager'), async (req, res, next
     });
 
     res.status(201).json({
+      id: String(link._id),
       token: rawToken,
       reportId: report._id,
       reportingPeriod: report.reportingPeriod,
-      expiresAt: link.expiresAt,
+      createdAt: toIsoTimestamp(link.createdAt || createdAt),
+      expiresAt: toIsoTimestamp(link.expiresAt || expiresAt),
+      validDays: SHARE_LINK_TTL_DAYS,
       sharePath: `/passport/${rawToken}`,
     });
   } catch (err) {
@@ -245,7 +272,14 @@ router.get('/:id/shares', requireRole('owner', 'manager'), async (req, res, next
       .select('-token')
       .sort({ createdAt: -1 })
       .lean();
-    res.json(links.map(({ token, ...safeLink }) => safeLink));
+    res.json(
+      links.map(({ token, ...safeLink }) => ({
+        ...safeLink,
+        createdAt: toIsoTimestamp(safeLink.createdAt),
+        expiresAt: toIsoTimestamp(safeLink.expiresAt),
+        revokedAt: toIsoTimestamp(safeLink.revokedAt),
+      }))
+    );
   } catch (err) {
     next(err);
   }

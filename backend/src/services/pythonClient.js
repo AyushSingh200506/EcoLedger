@@ -66,7 +66,7 @@ function handlePythonError(err, method, endpointPath) {
   // Upstream response bodies and exception messages can contain document data or credentials.
   console.error(`[PythonClient Error] request failed (${code})`);
 
-  if (isUnreachableError(err)) {
+  if (isUnreachableError(err) || status === 503) {
     throw new PythonServiceUnavailableError(UNAVAILABLE_MESSAGE, {
       code,
       method,
@@ -74,9 +74,13 @@ function handlePythonError(err, method, endpointPath) {
     });
   }
 
-  const cleanErr = new Error('Python service request failed.');
+  const isValidation = status === 400 || status === 422;
+  const cleanErr = new Error(
+    isValidation ? 'Invalid calculation or optimization parameters.' : 'Python service request failed.'
+  );
   cleanErr.name = 'PythonServiceError';
   cleanErr.status = status >= 400 && status < 500 ? status : 502;
+  cleanErr.isPublicValidation = isValidation;
   cleanErr.code = code;
   cleanErr.method = method;
   cleanErr.url = endpointPath;

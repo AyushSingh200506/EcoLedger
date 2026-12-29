@@ -252,7 +252,14 @@ export default function Activities() {
     try {
       await api.delete(`/activities/${id}`);
       await fetchActivities();
-    } catch { setBanner({ type: 'error', text: 'Could not delete activity. Please retry.' }); }
+    } catch (err) {
+      setBanner({
+        type: 'error',
+        text: err?.response?.data?.isDemoReadOnly
+          ? err.response.data.error
+          : 'Could not delete activity. Please retry.',
+      });
+    }
   };
 
   return (

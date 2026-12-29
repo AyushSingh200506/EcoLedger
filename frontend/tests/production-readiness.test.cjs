@@ -401,3 +401,159 @@ test('Finding 4 (Reports): handles network errors, HTTP errors, invalid PDFs, an
   assert.equal(revokedUrls.length, 1);
   assert.doesNotMatch(ui.text(), /not a valid PDF|Network error/);
 });
+
+test('Optimizer failure aborts stale requests, surfaces backend errors, and Retry sends fresh valid constraints', async () => {
+  const timersQueue = [];
+  const optimizeCalls = [];
+  let shouldFail = true;
+
+  const state = [], refs = [], callbacks = [], effects = [];
+  let cursor, refIndex, cbIndex, effectIndex, tree;
+  const hooks = {
+    ...React,
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+    },
+    useRef(initial) {
+      const i = refIndex++;
+      if (!(i in refs)) refs[i] = { current: initial };
+      return refs[i];
+    },
+    useCallback(fn, deps) {
+      const i = cbIndex++;
+      const previous = callbacks[i];
+      if (previous && deps && deps.every((d, k) => Object.is(d, previous.deps[k]))) return previous.fn;
+      callbacks[i] = { fn, deps };
+      return fn;
+    },
+    useMemo: (fn) => fn(),
+    useEffect(run, deps) {
+      const i = effectIndex++;
+      const previous = effects[i];
+      if (previous && deps && deps.every((d, k) => Object.is(d, previous.deps[k]))) return;
+      previous?.cleanup?.();
+      effects[i] = { run, deps };
+    },
+  };
+
+  const apiMock = {
+    get: async (url) => {
+      if (url.includes('/summary')) return { data: { totalEmissionsKg: 5000, scope2: 5000 } };
+      if (url.includes('/investments')) return { data: [] };
+      return {
+        data: [
+          {
+            _id: 'r1',
+            title: 'LED Retrofit',
+            reportingPeriod: period,
+            estimatedInvestment: 40000,
+            annualCostSavings: 43200,
+            annualEmissionReduction: 3037.5,
+            priorityScore: 43.1,
+            status: 'suggested',
+          },
+        ],
+      };
+    },
+    post: async (url, body, config) => {
+      if (url === '/recommendations/optimize') {
+        optimizeCalls.push({ body, signalAborted: Boolean(config?.signal?.aborted) });
+        if (shouldFail) {
+          throw { response: { status: 503, data: { error: 'Calculation service unavailable. Start the Python service on port 8000.' } } };
+        }
+        return {
+          data: {
+            totalInvestment: 40000,
+            remainingBudget: 60000,
+            totalAnnualEmissionReductionKg: 3037.5,
+            totalAnnualCostSavingsInr: 43200,
+            portfolioPaybackMonths: 11.1,
+            npv: 170000,
+            costPerTonneCo2: 1881.2,
+            selectedActions: [{ id: 'r1', title: 'LED Retrofit', estimatedInvestment: 40000, marginalCo2Kg: 3037.5, marginalNpvInr: 170000 }],
+            exact: true,
+            assumptions: { mode: body.mode, maxPaybackMonths: body.maxPaybackMonths, discountRate: 0.1, horizonYears: 7, annuityFactor: 4.87 },
+          },
+        };
+      }
+      return { data: { points: [{ capex: 40000, co2Kg: 3037.5 }] } };
+    },
+  };
+
+  const stubs = {
+    react: hooks,
+    '../services/api': apiMock,
+    '../context/AuthContext': { useAuth: () => ({ selectedPeriod: period }) },
+    'lucide-react': new Proxy({}, { get: () => 'span' }),
+    recharts: new Proxy({}, { get: () => 'div' }),
+  };
+
+  const file = path.join(__dirname, '../src/pages/Recommendations.jsx');
+  const { code } = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'jsx', format: 'cjs' });
+  const loadRelative = (rel) => {
+    const resolved = path.resolve(__dirname, '../src/pages', rel);
+    const full = fs.existsSync(resolved) ? resolved : `${resolved}.js`;
+    const compiled = transformSync(fs.readFileSync(full, 'utf8'), { loader: 'jsx', format: 'cjs' });
+    const m = { exports: {} };
+    new Function('module', 'exports', 'require', compiled.code)(m, m.exports, (d) => (d === 'react' ? hooks : require(d)));
+    return m.exports;
+  };
+  const mod = { exports: {} };
+  new Function('module', 'exports', 'require', 'setTimeout', 'clearTimeout', code)(
+    mod,
+    mod.exports,
+    (id) => stubs[id] || (id.startsWith('../') ? loadRelative(id) : require(id)),
+    (fn) => { const entry = { fn, cleared: false }; timersQueue.push(entry); return entry; },
+    (entry) => { if (entry) entry.cleared = true; }
+  );
+
+  const render = () => {
+    cursor = refIndex = cbIndex = effectIndex = 0;
+    tree = mod.exports.default({});
+    for (const effect of effects) {
+      if (effect.run) {
+        effect.cleanup = effect.run();
+        effect.run = null;
+      }
+    }
+  };
+  const runPendingTimers = async () => {
+    for (const entry of timersQueue.splice(0)) {
+      if (!entry.cleared) await entry.fn();
+    }
+    await tick();
+    render();
+  };
+
+  render();
+  await tick();
+  await tick();
+  render();
+  await runPendingTimers();
+
+  // Failure displays real backend 503 message and exposes functional Retry
+  assert.equal(optimizeCalls.length, 1);
+  assert.match(text(tree), /Calculation service unavailable/);
+  assert.doesNotMatch(text(tree), /Total CO₂e Cut/);
+
+  // Clicking Retry submits a fresh request and recovers when service comes back
+  shouldFail = false;
+  elements(tree).find((n) => n.type === 'button' && /^Retry$/.test(text(n))).props.onClick();
+  render();
+  await runPendingTimers();
+
+  assert.equal(optimizeCalls.length, 2);
+  assert.match(text(tree), /3,037\.5 kg\/yr|3\.04 t\/yr/);
+  assert.doesNotMatch(text(tree), /Calculation service unavailable/);
+
+  // Whitespace payback cap gets trimmed to null cleanly instead of triggering false <= 0 failure
+  const paybackInput = elements(tree).find((n) => n.type === 'input' && n.props.type === 'number');
+  paybackInput.props.onChange({ target: { value: '   ' } });
+  render();
+  await runPendingTimers();
+
+  assert.equal(optimizeCalls[optimizeCalls.length - 1].body.maxPaybackMonths, null);
+  assert.doesNotMatch(text(tree), /Enter a positive payback cap/);
+});

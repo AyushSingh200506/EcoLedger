@@ -21,6 +21,7 @@ const reportSchema = new mongoose.Schema(
     unit: { type: String, default: 'kgCO2e' },
     disclosures: { type: [String], default: [] },
     passportData: { type: mongoose.Schema.Types.Mixed, default: null },
+    pdfData: { type: String, default: null },
     filePath: { type: String, required: true },
     fileUrl: { type: String, required: true },
     generatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },

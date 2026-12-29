@@ -372,6 +372,16 @@ router.get('/investments/all', async (req, res, next) => {
   }
 });
 
+function normalizeRangeTriple(triple) {
+  if (!triple || typeof triple !== 'object') return null;
+  const low = Number(triple.low);
+  const likely = Number(triple.likely);
+  const high = Number(triple.high);
+  if (![low, likely, high].every((n) => Number.isFinite(n) && n >= 0)) return null;
+  if (!(low <= likely && likely <= high)) return null;
+  return { low, likely, high };
+}
+
 async function getEligibleOptimizationActions(organizationId, targetPeriod = null) {
   const query = targetPeriod ? { organizationId, reportingPeriod: targetPeriod } : { organizationId };
   const allRecs = await Recommendation.find(query).lean();
@@ -390,20 +400,45 @@ async function getEligibleOptimizationActions(organizationId, targetPeriod = nul
 
   return {
     latestPeriod,
-    actions: eligible.map((r) => ({
-      id: String(r._id),
-      title: r.title,
-      estimatedInvestment: r.estimatedInvestment,
-      annualEmissionReduction: r.annualEmissionReduction,
-      annualCostSavings: r.annualCostSavings,
-      priorityScore: r.priorityScore,
-      group: r.group || null,
-      reductionFraction: r.reductionFraction ?? null,
-      excludes: Array.isArray(r.excludes) ? r.excludes : [],
-      capexTriple: r.triples?.capex || null,
-      savingTriple: r.triples?.annualSaving || null,
-      co2Triple: r.triples?.annualCo2 || null,
-    })),
+    actions: eligible.map((r) => {
+      const estimatedInvestment = Number(r.estimatedInvestment);
+      const annualEmissionReduction = Number(r.annualEmissionReduction);
+      const annualCostSavings = Number(r.annualCostSavings);
+      if (
+        !Number.isFinite(estimatedInvestment) || estimatedInvestment < 0 ||
+        !Number.isFinite(annualEmissionReduction) || annualEmissionReduction < 0 ||
+        !Number.isFinite(annualCostSavings) || annualCostSavings < 0
+      ) {
+        const err = new Error('Recommendation financial or emission fields are invalid for optimization');
+        err.status = 400;
+        err.isPublicValidation = true;
+        throw err;
+      }
+
+      const rawPriority = Number(r.priorityScore);
+      const priorityScore = Number.isFinite(rawPriority) ? rawPriority : 0;
+      const rawFrac = r.reductionFraction;
+      const parsedFrac = rawFrac === null || rawFrac === undefined || rawFrac === '' ? null : Number(rawFrac);
+      const reductionFraction =
+        parsedFrac !== null && Number.isFinite(parsedFrac) && parsedFrac >= 0 && parsedFrac <= 1
+          ? parsedFrac
+          : null;
+
+      return {
+        id: String(r._id),
+        title: String(r.title || r.code || r._id),
+        estimatedInvestment,
+        annualEmissionReduction,
+        annualCostSavings,
+        priorityScore,
+        group: typeof r.group === 'string' && r.group.trim() ? r.group.trim() : null,
+        reductionFraction,
+        excludes: Array.isArray(r.excludes) ? r.excludes.filter((id) => typeof id === 'string' && id.trim()) : [],
+        capexTriple: normalizeRangeTriple(r.triples?.capex),
+        savingTriple: normalizeRangeTriple(r.triples?.annualSaving),
+        co2Triple: normalizeRangeTriple(r.triples?.annualCo2),
+      };
+    }),
   };
 }
 

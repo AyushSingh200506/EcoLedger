@@ -37,11 +37,13 @@ export default function Recommendations() {
   const [optRetryCount, setOptRetryCount] = useState(0);
   const [optBusy, setOptBusy] = useState(false);
   const [frontier, setFrontier] = useState(null);
+  const [frontierError, setFrontierError] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [generationFailed, setGenerationFailed] = useState(false);
   const generating = useRef(false);
-  const optimizing = useRef(false);
+  const optAbortRef = useRef(null);
+  const optImmediateRef = useRef(false);
   const [expandedAssumptions, setExpandedAssumptions] = useState({});
 
   const toggleAssumptions = (id) => {
@@ -68,51 +70,121 @@ export default function Recommendations() {
 
   useEffect(() => {
     let active = true;
+    optAbortRef.current?.abort?.();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    optAbortRef.current = controller;
+
     setOptResult(null);
     setFrontier(null);
     setOptimizerError('');
+    setFrontierError('');
     if (!hasCalculatedActivity || recs.length === 0) {
-      return;
+      setOptBusy(false);
+      return () => {
+        active = false;
+        controller?.abort?.();
+      };
     }
-    const paybackVal = maxPaybackMonths === '' ? null : Number(maxPaybackMonths);
+
+    const trimmedPayback = String(maxPaybackMonths ?? '').trim();
+    const paybackVal = trimmedPayback === '' ? null : Number(trimmedPayback);
     if (paybackVal !== null && (!Number.isFinite(paybackVal) || paybackVal <= 0)) {
+      setOptBusy(false);
       setOptimizerError('Enter a positive payback cap or leave it blank.');
-      return;
+      return () => {
+        active = false;
+        controller?.abort?.();
+      };
     }
+
+    const rawBudget = Number(budget);
+    if (!Number.isFinite(rawBudget) || rawBudget < 0) {
+      setOptBusy(false);
+      setOptimizerError('Enter a valid non-negative capital budget.');
+      return () => {
+        active = false;
+        controller?.abort?.();
+      };
+    }
+    const cleanBudget = Math.min(rawBudget, maxCapex);
+    const delayMs = optImmediateRef.current ? 0 : 150;
+    optImmediateRef.current = false;
 
     const timer = setTimeout(async () => {
-      optimizing.current = true;
       setOptBusy(true);
+      const reqConfig = controller ? { signal: controller.signal } : {};
       try {
-        const [optRes, frRes] = await Promise.all([
-          api.post('/recommendations/optimize', {
-            period: selectedPeriod,
-            budget: Number(budget),
-            mode,
-            maxPaybackMonths: paybackVal,
-          }),
-          api.post('/recommendations/frontier', {
-            period: selectedPeriod,
-            maxPaybackMonths: paybackVal,
-          }),
+        const [optSettled, frSettled] = await Promise.allSettled([
+          api.post(
+            '/recommendations/optimize',
+            {
+              period: selectedPeriod,
+              budget: cleanBudget,
+              mode,
+              maxPaybackMonths: paybackVal,
+            },
+            reqConfig
+          ),
+          api.post(
+            '/recommendations/frontier',
+            {
+              period: selectedPeriod,
+              maxPaybackMonths: paybackVal,
+            },
+            reqConfig
+          ),
         ]);
-        if (active) {
-          setOptResult(optRes.data);
-          setFrontier(frRes.data);
+        if (!active) return;
+
+        if (optSettled.status !== 'fulfilled') {
+          const err = optSettled.reason;
+          const serverMsg = err?.response?.data?.error;
+          setOptResult(null);
+          setFrontier(null);
+          setOptimizerError(
+            typeof serverMsg === 'string' && serverMsg.trim()
+              ? serverMsg
+              : err?.code === 'ECONNABORTED'
+              ? 'Optimization timed out. Please retry.'
+              : 'Optimization failed. Please retry.'
+          );
+          return;
         }
-      } catch {
-        if (active) setOptimizerError('Optimization failed. Please retry.');
+
+        setOptResult(optSettled.value.data);
+        if (frSettled.status === 'fulfilled') {
+          setFrontier(frSettled.value.data);
+        } else {
+          setFrontier(null);
+          setFrontierError('Pareto frontier chart could not be loaded.');
+        }
       } finally {
-        optimizing.current = false;
         if (active) setOptBusy(false);
       }
-    }, 150);
+    }, delayMs);
 
-    return () => { active = false; clearTimeout(timer); };
-  }, [budget, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod, optRetryCount]);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller?.abort?.();
+    };
+  }, [budget, maxCapex, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod, optRetryCount]);
 
   const handleRetryOptimize = () => {
-    if (optimizing.current) return;
+    optAbortRef.current?.abort?.();
+    setOptimizerError('');
+    setFrontierError('');
+    const trimmed = String(maxPaybackMonths ?? '').trim();
+    if (trimmed !== maxPaybackMonths) {
+      setMaxPaybackMonths(trimmed);
+    }
+    const rawBudget = Number(budget);
+    if (!Number.isFinite(rawBudget) || rawBudget < 0) {
+      setBudget(Math.min(100000, maxCapex));
+    } else if (rawBudget > maxCapex) {
+      setBudget(maxCapex);
+    }
+    optImmediateRef.current = true;
     setOptRetryCount((c) => c + 1);
   };
 
@@ -125,9 +197,13 @@ export default function Recommendations() {
     try {
       await api.post('/recommendations/generate', { period: selectedPeriod });
       await reload(true);
-    } catch {
-      setActionError('Recommendation generation failed. Please retry.');
-      setGenerationFailed(true);
+    } catch (err) {
+      if (err?.response?.data?.isDemoReadOnly) {
+        setActionError(err.response.data.error);
+      } else {
+        setActionError('Recommendation generation failed. Please retry.');
+        setGenerationFailed(true);
+      }
     } finally {
       generating.current = false;
       setBusy(false);
@@ -140,7 +216,9 @@ export default function Recommendations() {
     try {
       await api.patch(`/recommendations/${id}/status`, { status });
       await reload(true);
-    } catch { setActionError('Could not update recommendation. Please retry.'); }
+    } catch (err) {
+      setActionError(err?.response?.data?.isDemoReadOnly ? err.response.data.error : 'Could not update recommendation. Please retry.');
+    }
   };
 
   return (
@@ -382,7 +460,12 @@ export default function Recommendations() {
                   </span>
                   <span className="text-[11px] text-amber-300">● Current portfolio</span>
                 </div>
-                <div className="h-56">
+                {frontierError ? (
+                  <div className="h-56 flex items-center justify-center text-xs text-amber-200 text-center px-3">
+                    {frontierError}
+                  </div>
+                ) : (
+                  <div className="h-56">
                   <ResponsiveContainer width="100%" height="100%">
                     <LineChart data={frontier?.points || []}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
@@ -420,7 +503,8 @@ export default function Recommendations() {
                       />
                     </LineChart>
                   </ResponsiveContainer>
-                </div>
+                  </div>
+                )}
               </div>
 
               <div className="min-w-0 bg-white/5 border border-white/10 rounded-lg p-3 sm:p-4 overflow-x-auto">

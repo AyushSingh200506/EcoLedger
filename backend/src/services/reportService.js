@@ -552,47 +552,54 @@ async function buildPassportData({ organizationId, period, skipAutoRetry = false
   };
 }
 
-async function generateCarbonReportPdf({ organizationId, userId, period }) {
-  const data = await buildPassportData({ organizationId, period });
-  const {
-    org,
-    reportingRegion,
-    targetPeriod,
-    summary,
-    singularUnit,
-    intensityBasis,
-    activityRows,
-    factorSnapshots,
-    hasIllustrativeFactor,
-    hasUnverifiedFactors,
-    hasGeographicProxies,
-    ukSecondaryFactors,
-    geographicProxyFactors,
-    evidenceDocuments,
-    dataQuality,
-    roadmapItems,
-    roadmapAssumptionsStatus,
-    coveredCategories,
-    disclosures,
-  } = data;
+function isValidPdfBuffer(buf) {
+  return Buffer.isBuffer(buf) && buf.length > 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
+}
 
-  if (
-    !dataQuality ||
-    (dataQuality.calculatedCount === 0 &&
-      (dataQuality.rejectedCount || 0) === 0 &&
-      (dataQuality.incompleteCount || 0) === 0)
-  ) {
-    const err = new Error('Cannot publish an active Supplier Carbon Passport without at least one calculated activity');
-    err.status = 409;
-    throw err;
+function readValidPdfFile(candidatePath) {
+  try {
+    if (!candidatePath) return null;
+    const resolved = path.resolve(String(candidatePath));
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size <= 5) return null;
+    const buf = fs.readFileSync(resolved);
+    return isValidPdfBuffer(buf) ? { filePath: resolved, buffer: buf } : null;
+  } catch {
+    return null;
   }
+}
 
-  const reportId = new mongoose.Types.ObjectId().toString();
-  const generatedAt = new Date();
-  const generatedDate = generatedAt.toISOString().slice(0, 10);
-  const filename = `supplier-carbon-passport-${org.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${targetPeriod}-${reportId}.pdf`;
-  const filePath = path.join(getReportsDir(), filename);
+function resolveSafeReportDirPath(rawFilePath) {
+  if (!rawFilePath || typeof rawFilePath !== 'string') return null;
+  const winBase = path.win32.basename(rawFilePath);
+  const posixBase = path.posix.basename(rawFilePath);
+  const base = winBase.length <= posixBase.length ? winBase : posixBase;
+  if (!base || base === '.' || base === '..') return null;
+  const dir = path.resolve(getReportsDir());
+  const resolved = path.resolve(dir, base);
+  if (!resolved.startsWith(dir + path.sep)) return null;
+  return resolved;
+}
 
+async function renderPassportPdfBuffer({
+  reportId,
+  generatedDate,
+  org,
+  locationLabel,
+  reportingRegion,
+  targetPeriod,
+  summary,
+  singularUnit,
+  intensityBasis,
+  activityRows,
+  hasIllustrativeFactor,
+  evidenceDocuments,
+  dataQuality,
+  roadmapItems,
+  roadmapAssumptionsStatus,
+  coveredCategories,
+  disclosures,
+}) {
   // Build grouped factor source references [A], [B], ... dynamically from actual calculated records
   const factorSourceGroups = [];
   const groupBySourceKey = new Map();
@@ -697,7 +704,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
   }
   readThisFirstNotes.push('This is a self-reported estimate. Not third-party verified.');
 
-  await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const M = 40;
     const W = 515;
     const PH = 842;
@@ -719,8 +726,19 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     };
 
     const doc = new PDFDocument({ margin: M, size: 'A4', bufferPages: true });
-    const stream = fs.createWriteStream(filePath);
-    doc.pipe(stream);
+    const chunks = [];
+    doc.on('data', (chunk) => {
+      chunks.push(chunk);
+    });
+    doc.on('error', (pdfErr) => reject(pdfErr));
+    doc.on('end', () => {
+      const buffer = Buffer.concat(chunks);
+      if (!isValidPdfBuffer(buffer)) {
+        reject(new Error('Generated PDF artifact failed validation'));
+        return;
+      }
+      resolve(buffer);
+    });
 
     const reset = () => {
       doc.x = doc.page.margins.left;
@@ -760,7 +778,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(orgFontSize).text(org.name, M, 44, { width: W });
     const subParts = [
       org.production?.productName || org.industry,
-      [org.address?.city, org.address?.state, org.address?.country].filter(Boolean).join(', '),
+      locationLabel ?? [org.address?.city, org.address?.state, org.address?.country].filter(Boolean).join(', '),
       `${org.companySize || 'small'} MSME`,
     ].filter(Boolean);
     doc.fillColor('#d1fae5').font('Helvetica').fontSize(9).text(subParts.join('  ·  '), M, 74, { width: W });
@@ -807,9 +825,9 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
     doc.fillColor(C.ink).font('Helvetica-Bold').fontSize(9).text('Where the emissions come from', M, y);
     y += 15;
     const scopeParts = [
-      ['Scope 1  Direct fuel', summary.scope1, summary.scopeShares.scope1Pct, C.s1],
-      ['Scope 2  Grid electricity', summary.scope2, summary.scopeShares.scope2Pct, C.s2],
-      ['Scope 3  Purchased materials', summary.scope3, summary.scopeShares.scope3Pct, C.s3],
+      ['Scope 1  Direct fuel', summary.scope1, summary.scopeShares?.scope1Pct ?? (summary.total > 0 ? Number(((summary.scope1 / summary.total) * 100).toFixed(2)) : 0), C.s1],
+      ['Scope 2  Grid electricity', summary.scope2, summary.scopeShares?.scope2Pct ?? (summary.total > 0 ? Number(((summary.scope2 / summary.total) * 100).toFixed(2)) : 0), C.s2],
+      ['Scope 3  Purchased materials', summary.scope3, summary.scopeShares?.scope3Pct ?? (summary.total > 0 ? Number(((summary.scope3 / summary.total) * 100).toFixed(2)) : 0), C.s3],
     ];
     if (summary.total > 0) {
       let bx = M;
@@ -1261,32 +1279,91 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       doc.page.margins.bottom = prevBottom;
     }
 
-    let pdfByteLength = 0;
-    doc.on('data', (chunk) => {
-      pdfByteLength += chunk.length;
-    });
     doc.end();
-    stream.on('finish', () => {
-      if (pdfByteLength <= 0 || (fs.existsSync(filePath) && fs.statSync(filePath).size <= 0)) {
-        try {
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-        } catch {
-          // Ignore cleanup errors
-        }
-        reject(new Error('Generated PDF artifact failed validation'));
-        return;
-      }
-      resolve();
-    });
-    stream.on('error', (streamErr) => {
-      try {
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      } catch {
-        // Preserve original write stream error
-      }
-      reject(streamErr);
-    });
   });
+}
+
+async function generateCarbonReportPdf({ organizationId, userId, period }) {
+  const data = await buildPassportData({ organizationId, period });
+  const {
+    org,
+    reportingRegion,
+    targetPeriod,
+    summary,
+    singularUnit,
+    intensityBasis,
+    activityRows,
+    factorSnapshots,
+    hasIllustrativeFactor,
+    hasUnverifiedFactors,
+    hasGeographicProxies,
+    ukSecondaryFactors,
+    geographicProxyFactors,
+    evidenceDocuments,
+    dataQuality,
+    roadmapItems,
+    roadmapAssumptionsStatus,
+    coveredCategories,
+    disclosures,
+  } = data;
+
+  if (
+    !dataQuality ||
+    (dataQuality.calculatedCount === 0 &&
+      (dataQuality.rejectedCount || 0) === 0 &&
+      (dataQuality.incompleteCount || 0) === 0)
+  ) {
+    const err = new Error('Cannot publish an active Supplier Carbon Passport without at least one calculated activity');
+    err.status = 409;
+    throw err;
+  }
+
+  const reportId = new mongoose.Types.ObjectId().toString();
+  const generatedAt = new Date();
+  const generatedDate = generatedAt.toISOString().slice(0, 10);
+  const filename = `supplier-carbon-passport-${org.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${targetPeriod}-${reportId}.pdf`;
+  const filePath = path.join(getReportsDir(), filename);
+
+  const pdfBuffer = await renderPassportPdfBuffer({
+    reportId,
+    generatedDate,
+    org,
+    reportingRegion,
+    targetPeriod,
+    summary,
+    singularUnit,
+    intensityBasis,
+    activityRows,
+    hasIllustrativeFactor,
+    evidenceDocuments,
+    dataQuality,
+    roadmapItems,
+    roadmapAssumptionsStatus,
+    coveredCategories,
+    disclosures,
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      const stream = fs.createWriteStream(filePath);
+      stream.on('finish', resolve);
+      stream.on('error', reject);
+      stream.end(pdfBuffer);
+    });
+    if (fs.existsSync(filePath)) {
+      const writtenStat = fs.statSync(filePath);
+      if (!writtenStat.isFile() || writtenStat.size <= 5) {
+        throw new Error('Written PDF artifact failed size check');
+      }
+    }
+  } catch (writeErr) {
+    removeUnpublishedPdf(filePath, reportId);
+    const storageErr = new Error('Failed to persist Supplier Carbon Passport PDF artifact to storage.', { cause: writeErr });
+    storageErr.status = 500;
+    throw storageErr;
+  }
+
+  const pdfData = pdfBuffer.toString('base64');
 
   const passportData = {
     reportId,
@@ -1386,6 +1463,7 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
       unit: 'kgCO2e',
       disclosures,
       passportData,
+      pdfData,
       filePath,
       fileUrl: `/api/v1/reports/${reportId}/download`,
       generatedBy: userId,
@@ -1432,9 +1510,111 @@ async function generateCarbonReportPdf({ organizationId, userId, period }) {
   return report;
 }
 
+async function resolveReportPdf(report) {
+  if (!report) return null;
+
+  const directFile = readValidPdfFile(report.filePath);
+  if (directFile) return directFile;
+
+  let reportsDirPath = null;
+  try {
+    reportsDirPath = resolveSafeReportDirPath(report.filePath);
+    const fallbackFile = readValidPdfFile(reportsDirPath);
+    if (fallbackFile) return fallbackFile;
+  } catch {
+    // Non-writable or misconfigured REPORT_DIR should not block DB recovery
+  }
+
+  if (typeof report.pdfData === 'string' && report.pdfData.trim()) {
+    const decoded = Buffer.from(report.pdfData, 'base64');
+    if (isValidPdfBuffer(decoded)) {
+      if (reportsDirPath) {
+        try {
+          fs.writeFileSync(reportsDirPath, decoded);
+        } catch {
+          // Best-effort cache restore
+        }
+      }
+      return { filePath: reportsDirPath || null, buffer: decoded };
+    }
+  }
+
+  const pd = report.passportData;
+  if (pd && pd.summary && Array.isArray(pd.activityRows)) {
+    const resolvedDate =
+      pd.generatedDate ||
+      (report.generatedAt ? new Date(report.generatedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10));
+    const total = Number(pd.summary.total ?? report.totalEmissions ?? 0);
+    const scope1 = Number(pd.summary.scope1 ?? report.scope1Emissions ?? 0);
+    const scope2 = Number(pd.summary.scope2 ?? report.scope2Emissions ?? 0);
+    const scope3 = Number(pd.summary.scope3 ?? report.scope3Emissions ?? 0);
+    const summary = {
+      ...pd.summary,
+      total,
+      scope1,
+      scope2,
+      scope3,
+      scopeShares: pd.summary.scopeShares || {
+        scope1Pct: total > 0 ? Number(((scope1 / total) * 100).toFixed(2)) : 0,
+        scope2Pct: total > 0 ? Number(((scope2 / total) * 100).toFixed(2)) : 0,
+        scope3Pct: total > 0 ? Number(((scope3 / total) * 100).toFixed(2)) : 0,
+      },
+      unitsProduced: Number(pd.summary.unitsProduced ?? report.productionUnits ?? 0),
+      productionUnit: pd.summary.productionUnit || report.productionUnit || 'unit',
+      productionSource: pd.summary.productionSource || report.productionSource || 'none',
+      carbonIntensity: pd.summary.carbonIntensity ?? report.carbonIntensity ?? null,
+    };
+
+    const rendered = await renderPassportPdfBuffer({
+      reportId: pd.reportId || String(report._id),
+      generatedDate: resolvedDate,
+      org: {
+        name: pd.organizationName || report.title || 'Organization',
+        industry: pd.industry || 'manufacturing',
+        companySize: pd.companySize || 'small',
+        production: { productName: pd.productName || 'Manufactured Goods' },
+        address: {},
+      },
+      locationLabel: pd.location || '',
+      reportingRegion: pd.reportingRegion || 'India',
+      targetPeriod: pd.reportingPeriod || report.reportingPeriod,
+      summary,
+      singularUnit: summary.singularUnit || formatSingularUnit(summary.productionUnit),
+      intensityBasis: summary.intensityBasis || formatIntensityBasis(summary.productionSource),
+      activityRows: pd.activityRows,
+      hasIllustrativeFactor: Boolean(pd.hasIllustrativeFactor),
+      evidenceDocuments: Array.isArray(pd.evidenceDocuments) ? pd.evidenceDocuments : [],
+      dataQuality: {
+        confirmedInvoiceCount: Number(pd.dataQuality?.confirmedInvoiceCount || 0),
+        manualEntryCount: Number(pd.dataQuality?.manualEntryCount || 0),
+        rejectedCount: Number(pd.dataQuality?.rejectedCount || 0),
+        incompleteCount: Number(pd.dataQuality?.incompleteCount || 0),
+        excludedRecords: Array.isArray(pd.dataQuality?.excludedRecords) ? pd.dataQuality.excludedRecords : [],
+      },
+      roadmapItems: Array.isArray(pd.roadmap?.items) ? pd.roadmap.items : [],
+      roadmapAssumptionsStatus: pd.roadmap?.assumptionsStatus || 'unverified',
+      coveredCategories: Array.isArray(pd.coveredCategories) ? pd.coveredCategories : [],
+      disclosures: Array.isArray(pd.disclosures) ? pd.disclosures : Array.isArray(report.disclosures) ? report.disclosures : [],
+    });
+
+    if (reportsDirPath) {
+      try {
+        fs.writeFileSync(reportsDirPath, rendered);
+      } catch {
+        // Best-effort cache restore
+      }
+    }
+    return { filePath: reportsDirPath || null, buffer: rendered };
+  }
+
+  return null;
+}
+
 module.exports = {
   generateCarbonReportPdf,
   buildPassportData,
+  resolveReportPdf,
+  renderPassportPdfBuffer,
   formatSingularUnit,
   NOT_VERIFIED_NOTICE,
   ROADMAP_DISCLAIMER,

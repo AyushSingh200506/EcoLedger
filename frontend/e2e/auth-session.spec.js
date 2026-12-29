@@ -144,7 +144,9 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
       await expect(demoLink).toHaveAttribute('href', '/demo');
       await demoLink.click();
       await expect(page).toHaveURL(/\/demo$/);
-      await expect(page.getByRole('heading', { name: 'Cedar Forge Sample Works' })).toBeVisible();
+      await expect(page.getByText('Cedar Forge Precision Works').first()).toBeVisible();
+      await expect(page.getByText('Demo Mode · Sample Data')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Carbon Footprint Dashboard' })).toBeVisible();
       expect(authTrace.some((entry) => entry.includes('/auth/demo'))).toBe(false);
 
       await page.goto('/login');
