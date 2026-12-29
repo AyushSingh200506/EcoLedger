@@ -15,38 +15,40 @@ import { Save, RefreshCw } from 'lucide-react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ScopeBadge } from '../components/ScopeBadge';
+import { usePageResources } from '../hooks/usePageResources';
+
+const RESOURCE_LABELS = {
+  breakdown: 'Emissions breakdown',
+  trends: 'Monthly trends',
+  intensity: 'Carbon intensity',
+  factors: 'Reference emission factors',
+};
 
 export default function Analytics() {
   const { selectedPeriod, refreshSession } = useAuth();
-  const [breakdown, setBreakdown] = useState(null);
-  const [trends, setTrends] = useState([]);
-  const [intensity, setIntensity] = useState(null);
-  const [factors, setFactors] = useState([]);
+  const { data, errors, loading, reload } = usePageResources(selectedPeriod, {
+    breakdown: async () => (await api.get(`/calculations/breakdown?period=${selectedPeriod}`)).data,
+    trends: async () => (await api.get('/calculations/trends')).data,
+    intensity: async () => (await api.get(`/calculations/intensity?period=${selectedPeriod}`)).data,
+    factors: async () => (await api.get('/calculations/factors')).data,
+  });
+  const { breakdown, intensity, trends = [], factors = [] } = data;
+  const errorKeys = Object.keys(errors);
+  const failedLabels = errorKeys.map((k) => RESOURCE_LABELS[k] || k);
   const [unitsInput, setUnitsInput] = useState('');
   const [msg, setMsg] = useState('');
-
-  const loadData = async () => {
-    const [bRes, tRes, iRes, fRes] = await Promise.all([
-      api.get(`/calculations/breakdown?period=${selectedPeriod}`),
-      api.get('/calculations/trends'),
-      api.get(`/calculations/intensity?period=${selectedPeriod}`),
-      api.get('/calculations/factors'),
-    ]);
-    setBreakdown(bRes.data);
-    setTrends(tRes.data);
-    setIntensity(iRes.data);
-    setFactors(fRes.data);
-    setUnitsInput(iRes.data.productionSource === 'reported' && iRes.data.unitsProduced != null
-      ? String(iRes.data.unitsProduced) : '');
-  };
+  const [actionError, setActionError] = useState('');
 
   useEffect(() => {
-    loadData();
-  }, [selectedPeriod]);
+    setUnitsInput(intensity?.productionSource === 'reported' && intensity.unitsProduced != null
+      ? String(intensity.unitsProduced) : '');
+  }, [intensity]);
 
   const handleUpdateProduction = async (e) => {
     e.preventDefault();
     setMsg('');
+    setActionError('');
+    try {
     await api.put('/organizations/me', {
       periodProduction: {
         period: selectedPeriod,
@@ -54,15 +56,19 @@ export default function Analytics() {
       },
     });
     await refreshSession();
-    await loadData();
+    await reload(true);
     setMsg('Updated monthly production units and recalculated carbon intensity without changing total emissions.');
+    } catch { setActionError('Could not update production. Please retry.'); }
   };
 
   const handleRecalculate = async () => {
     setMsg('');
+    setActionError('');
+    try {
     await api.post('/calculations/run', { period: selectedPeriod, recalculate: true });
-    await loadData();
+    await reload(true);
     setMsg('Recalculated emissions for selected period using active emission factor versions.');
+    } catch { setActionError('Recalculation failed. Please retry.'); }
   };
 
   return (
@@ -87,10 +93,27 @@ export default function Analytics() {
           {msg}
         </div>
       )}
+      {actionError && <p role="alert" className="text-sm text-red-700">{actionError}</p>}
+      {loading && <p role="status" className="text-sm text-slate-600">Loading analytics…</p>}
+      {errorKeys.length > 0 && (
+        <div role="alert" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Analytics unavailable: {failedLabels.join(', ')}. Available results are retained.
+          </span>
+          <button
+            type="button"
+            onClick={() => reload()}
+            disabled={loading}
+            className="underline font-semibold disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Carbon Intensity Reconciliation Card */}
-      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
+      <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="min-w-0">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Carbon Intensity ({selectedPeriod})
           </div>
@@ -101,7 +124,18 @@ export default function Analytics() {
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Total: {(intensity?.totalEmissionsKg || 0).toLocaleString()} kg CO₂e ÷ {(intensity?.unitsProduced || 0).toLocaleString()} {intensity?.productionUnit}
+            {intensity ? (
+              <>
+                Total: {intensity.totalEmissionsKg?.toLocaleString() ?? '—'} kg CO₂e ÷{' '}
+                {intensity.unitsProduced?.toLocaleString() ?? '—'} {intensity.productionUnit}
+              </>
+            ) : errors.intensity ? (
+              <span className="text-amber-700 font-medium">Carbon intensity unavailable</span>
+            ) : loading ? (
+              'Loading carbon intensity…'
+            ) : (
+              'Intensity data unavailable'
+            )}
             {intensity?.productionSource && intensity.productionSource !== 'reported' && (
               <span className="ml-1 text-amber-700 font-medium">
                 {intensity.productionSource === 'capacity_assumed'
@@ -123,7 +157,7 @@ export default function Analytics() {
               required
               value={unitsInput}
               onChange={(e) => setUnitsInput(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-300 text-sm w-40"
+              className="px-3 py-2 rounded-lg border border-slate-300 text-sm w-36 sm:w-40"
             />
           </div>
           <button
@@ -137,12 +171,12 @@ export default function Analytics() {
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Emissions by Material & Fuel ({selectedPeriod})</h2>
           <div className="h-64">
             {[...(breakdown?.byFuel || []), ...(breakdown?.byMaterial || [])].length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No data for this period
+                {errors.breakdown ? 'Emissions breakdown unavailable' : loading ? 'Loading breakdown…' : 'No data for this period'}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -160,12 +194,12 @@ export default function Analytics() {
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
           <h2 className="text-sm font-semibold text-slate-900 mb-4">Carbon Intensity Trend (kg CO₂e / unit)</h2>
           <div className="h-64">
             {trends.length === 0 ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                No data for this period
+                {errors.trends ? 'Trend data unavailable' : loading ? 'Loading trends…' : 'No data for this period'}
               </div>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
@@ -211,7 +245,29 @@ export default function Analytics() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {factors.map((f) => (
+              {loading && factors.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                    Loading emission factors…
+                  </td>
+                </tr>
+              ) : errors.factors && !data.factors ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-amber-800">
+                    Reference emission factors unavailable.{' '}
+                    <button type="button" onClick={() => reload()} disabled={loading} className="underline font-semibold">
+                      Retry
+                    </button>
+                  </td>
+                </tr>
+              ) : factors.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-6 text-center text-slate-400">
+                    No emission factors configured.
+                  </td>
+                </tr>
+              ) : (
+                factors.map((f) => (
                 <tr key={f._id} className="hover:bg-slate-50">
                   <td className="px-4 py-2.5 font-medium text-slate-900">{f.name}</td>
                   <td className="px-4 py-2.5"><ScopeBadge scope={f.scope} /></td>
@@ -232,7 +288,8 @@ export default function Analytics() {
                     )}
                   </td>
                 </tr>
-              ))}
+                ))
+              )}
             </tbody>
           </table>
         </div>

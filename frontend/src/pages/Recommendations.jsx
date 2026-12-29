@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Lightbulb, RefreshCw, CheckCircle, XCircle, Wallet, ChevronDown, ChevronUp } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -13,43 +13,40 @@ import {
 } from 'recharts';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { usePageResources } from '../hooks/usePageResources';
+
+const EMPTY = [];
 
 export default function Recommendations() {
   const { selectedPeriod } = useAuth();
-  const [recs, setRecs] = useState([]);
-  const [hasCalculatedActivity, setHasCalculatedActivity] = useState(true);
-  const [investments, setInvestments] = useState([]);
+  const { data, errors, loading, reload } = usePageResources(selectedPeriod, {
+    recs: async () => (await api.get(`/recommendations?period=${selectedPeriod}`)).data,
+    investments: async () => (await api.get('/recommendations/investments/all')).data,
+    summary: async () => (await api.get(`/calculations/summary?period=${selectedPeriod}`)).data,
+  });
+  const recs = data.recs || EMPTY;
+  const investments = data.investments || EMPTY;
+  const sumData = data.summary;
+  const hasCalculatedActivity = !!sumData && ((sumData.totalEmissionsKg || 0) > 0 ||
+    (sumData.scope1 || 0) + (sumData.scope2 || 0) + (sumData.scope3 || 0) > 0);
   const [budget, setBudget] = useState(100000);
   const [mode, setMode] = useState('max_co2');
   const [maxPaybackMonths, setMaxPaybackMonths] = useState('48');
   const [optResult, setOptResult] = useState(null);
   const [optimizerError, setOptimizerError] = useState('');
+  const [optRetryCount, setOptRetryCount] = useState(0);
+  const [optBusy, setOptBusy] = useState(false);
   const [frontier, setFrontier] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [generationFailed, setGenerationFailed] = useState(false);
+  const generating = useRef(false);
+  const optimizing = useRef(false);
   const [expandedAssumptions, setExpandedAssumptions] = useState({});
 
   const toggleAssumptions = (id) => {
     setExpandedAssumptions((prev) => ({ ...prev, [id]: !prev[id] }));
   };
-
-  const load = async (targetPeriod = selectedPeriod) => {
-    const [rRes, iRes, sumRes] = await Promise.all([
-      api.get(`/recommendations?period=${targetPeriod}`),
-      api.get('/recommendations/investments/all'),
-      api.get(`/calculations/summary?period=${targetPeriod}`),
-    ]);
-    const sumData = sumRes.data || {};
-    const hasCalc =
-      (sumData.totalEmissionsKg || 0) > 0 ||
-      (sumData.scope1 || 0) + (sumData.scope2 || 0) + (sumData.scope3 || 0) > 0;
-    setHasCalculatedActivity(hasCalc);
-    setRecs(hasCalc ? rRes.data : []);
-    setInvestments(iRes.data);
-  };
-
-  useEffect(() => {
-    load(selectedPeriod);
-  }, [selectedPeriod]);
 
   const maxCapex = useMemo(() => {
     const latestPeriod = recs
@@ -84,6 +81,8 @@ export default function Recommendations() {
     }
 
     const timer = setTimeout(async () => {
+      optimizing.current = true;
+      setOptBusy(true);
       try {
         const [optRes, frRes] = await Promise.all([
           api.post('/recommendations/optimize', {
@@ -103,25 +102,45 @@ export default function Recommendations() {
         }
       } catch {
         if (active) setOptimizerError('Optimization failed. Please retry.');
+      } finally {
+        optimizing.current = false;
+        if (active) setOptBusy(false);
       }
     }, 150);
 
     return () => { active = false; clearTimeout(timer); };
-  }, [budget, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod]);
+  }, [budget, mode, maxPaybackMonths, recs, hasCalculatedActivity, selectedPeriod, optRetryCount]);
+
+  const handleRetryOptimize = () => {
+    if (optimizing.current) return;
+    setOptRetryCount((c) => c + 1);
+  };
 
   const handleGenerate = async () => {
+    if (generating.current) return;
+    generating.current = true;
     setBusy(true);
+    setActionError('');
+    setGenerationFailed(false);
     try {
       await api.post('/recommendations/generate', { period: selectedPeriod });
-      await load();
+      await reload(true);
+    } catch {
+      setActionError('Recommendation generation failed. Please retry.');
+      setGenerationFailed(true);
     } finally {
+      generating.current = false;
       setBusy(false);
     }
   };
 
   const handleStatus = async (id, status) => {
-    await api.patch(`/recommendations/${id}/status`, { status });
-    await load();
+    setActionError('');
+    setGenerationFailed(false);
+    try {
+      await api.patch(`/recommendations/${id}/status`, { status });
+      await reload(true);
+    } catch { setActionError('Could not update recommendation. Please retry.'); }
   };
 
   return (
@@ -143,8 +162,54 @@ export default function Recommendations() {
         </button>
       </div>
 
+      {loading && <p role="status" className="text-sm text-slate-600">Loading recommendations…</p>}
+      {Object.keys(errors).length > 0 && (
+        <div role="alert" className="bg-amber-50 border border-amber-200 p-3 rounded-lg text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Unavailable:{' '}
+            {Object.keys(errors)
+              .map((k) => (k === 'recs' ? 'Recommendations' : k === 'summary' ? 'Inventory summary' : k === 'investments' ? 'Investments' : k))
+              .join(', ')}.
+          </span>
+          <button
+            type="button"
+            onClick={() => reload()}
+            disabled={loading}
+            className="underline font-semibold disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-700 flex flex-wrap items-center justify-between gap-2">
+          <span>{actionError}</span>
+          {generationFailed && (
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={busy}
+              className="underline font-semibold disabled:opacity-50"
+            >
+              Retry
+            </button>
+          )}
+        </div>
+      )}
       {/* Live Portfolio Optimizer & Pareto Frontier */}
-      {optimizerError && <div role="alert" className="text-sm text-amber-800">{optimizerError}</div>}
+      {optimizerError && (
+        <div role="alert" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>{optimizerError}</span>
+          <button
+            type="button"
+            onClick={handleRetryOptimize}
+            disabled={optBusy}
+            className="underline font-semibold disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       <div className="min-w-0 bg-gradient-to-r from-slate-900 to-emerald-950 text-white rounded-xl p-3 sm:p-5 shadow-md space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
@@ -231,7 +296,7 @@ export default function Recommendations() {
         {optResult && (
           <>
             {/* 5 Portfolio KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               <div className="bg-white/10 border border-white/15 rounded-lg p-3">
                 <span className="text-slate-300 text-[11px] block">Total CO₂e Cut</span>
                 <strong className="text-lg text-emerald-300">
@@ -406,7 +471,23 @@ export default function Recommendations() {
       </div>
 
       {/* Recommendation Cards */}
-      {!hasCalculatedActivity ? (
+      {errors.summary && !sumData ? (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-sm text-amber-900">
+          Inventory summary unavailable.{' '}
+          <button type="button" onClick={() => reload()} disabled={loading} className="underline font-semibold">
+            Retry
+          </button>
+        </div>
+      ) : !sumData ? (
+        <p className="text-sm text-slate-500">Loading inventory summary…</p>
+      ) : errors.recs && !data.recs ? (
+        <div role="alert" className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-sm text-amber-900">
+          Recommendations unavailable.{' '}
+          <button type="button" onClick={() => reload()} disabled={loading} className="underline font-semibold">
+            Retry
+          </button>
+        </div>
+      ) : !hasCalculatedActivity ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500 shadow-sm">
           No activity data for {selectedPeriod}. Showing nothing until records are added.
         </div>
@@ -419,7 +500,7 @@ export default function Recommendations() {
           {recs.map((rec) => (
           <div
             key={rec._id}
-            className={`bg-white rounded-xl border p-5 shadow-sm flex flex-col justify-between space-y-4 ${
+            className={`min-w-0 bg-white rounded-xl border p-4 sm:p-5 shadow-sm flex flex-col justify-between space-y-4 ${
               rec.status === 'dismissed' ? 'opacity-60 border-slate-200' : 'border-slate-200'
             }`}
           >
@@ -523,11 +604,11 @@ export default function Recommendations() {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
               <span className="text-xs font-medium capitalize text-slate-500">
                 Status: <strong className="text-slate-800">{rec.status.replace('_', ' ')}</strong>
               </span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {rec.status !== 'implemented' && (
                   <button
                     onClick={() => handleStatus(rec._id, rec.status === 'accepted' ? 'implemented' : 'accepted')}
@@ -558,7 +639,7 @@ export default function Recommendations() {
           <h2 className="text-sm font-semibold text-slate-900 mb-3">Committed Reduction Investments</h2>
           <div className="space-y-2">
             {investments.map((inv) => (
-              <div key={inv._id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-xs">
+              <div key={inv._id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div>
                   <div className="font-semibold text-slate-900">{inv.title}</div>
                   <div className="text-slate-500">

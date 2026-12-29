@@ -25,14 +25,25 @@ function text(node) {
 // Run the real page handlers and effects with deterministic state, requests and timers.
 // Only the page itself is rendered. Child charts and icons are left as React elements.
 function page(name, api, storage = new Map()) {
-  const state = [], effects = [], timers = new Set();
-  let cursor, effectIndex, tree;
+  const state = [], refs = [], callbacks = [], effects = [], timers = new Set();
+  let cursor, refIndex, cbIndex, effectIndex, tree;
   const hooks = {
     ...React,
     useState(initial) {
       const i = cursor++;
       if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
       return [state[i], next => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+    },
+    useRef(initial) {
+      const i = refIndex++;
+      if (!(i in refs)) refs[i] = { current: initial };
+      return refs[i];
+    },
+    useCallback(fn, deps) {
+      const i = cbIndex++, previous = callbacks[i];
+      if (previous && deps && deps.every((d, k) => Object.is(d, previous.deps[k]))) return previous.fn;
+      callbacks[i] = { fn, deps };
+      return fn;
     },
     useMemo: fn => fn(),
     useEffect(run, deps) {
@@ -42,13 +53,29 @@ function page(name, api, storage = new Map()) {
       effects[i] = { run, deps };
     },
   };
+  const srcModuleCache = new Map();
+  function loadSrcModule(relId) {
+    const resolved = path.resolve(__dirname, '../src/pages', relId);
+    const fullPath = fs.existsSync(resolved) ? resolved : `${resolved}.js`;
+    if (srcModuleCache.has(fullPath)) return srcModuleCache.get(fullPath).exports;
+    const compiled = transformSync(fs.readFileSync(fullPath, 'utf8'), { loader: 'jsx', format: 'cjs', sourcefile: fullPath });
+    const subMod = { exports: {} };
+    srcModuleCache.set(fullPath, subMod);
+    new Function('module', 'exports', 'require', compiled.code)(
+      subMod,
+      subMod.exports,
+      dep => (dep === 'react' ? hooks : require(dep))
+    );
+    return subMod.exports;
+  }
   const imports = {
     react: hooks, '../services/api': api,
     '../context/AuthContext': { useAuth: () => ({ selectedPeriod: period, organization: api.organization }) },
     '../components/ScopeBadge': { ScopeBadge: 'span' },
     '../components/EmissionFactorVerificationBox': { EmissionFactorVerificationBox: 'section' },
     '../components/TransparencyDisclosuresBox': { TransparencyDisclosuresBox: 'section' },
-    '../utils/factorLabels': { getPlainFactorName: item => item.name },
+    '../utils/factorLabels': { getPlainFactorName: item => item.name, geographicProxyLabels: () => [] },
+    'lucide-react': new Proxy({}, { get: () => 'span' }),
   };
   const file = path.join(__dirname, '../src', name === 'AuthProvider' ? 'context/AuthContext.jsx' : 'pages/' + name + '.jsx');
   const { code } = transformSync(fs.readFileSync(file, 'utf8'), { loader: 'jsx', format: 'cjs', sourcefile: file });
@@ -68,11 +95,11 @@ function page(name, api, storage = new Map()) {
     }
   }
   const load = new Function('module', 'require', 'localStorage', 'setTimeout', 'clearTimeout', 'Promise', code);
-  load(mod, id => imports[id] || require(id), localStorage,
+  load(mod, id => imports[id] || (id.startsWith('../') ? loadSrcModule(id) : require(id)), localStorage,
     fn => { timers.add(fn); return fn; }, fn => timers.delete(fn), EffectPromise);
   const component = mod.exports.default || mod.exports.AuthProvider;
   function render() {
-    cursor = effectIndex = 0;
+    cursor = refIndex = cbIndex = effectIndex = 0;
     tree = component({});
     for (const effect of effects) {
       if (effect.run) {
@@ -83,7 +110,7 @@ function page(name, api, storage = new Map()) {
   }
   render();
   return {
-    render, errors, props: () => tree.props, async flush() { await tick(); render(); },
+    render, errors, props: () => tree.props, async flush() { await tick(); await tick(); render(); await tick(); render(); },
     find: (type, pattern = /./) => elements(tree).find(n => n.type === type && pattern.test(text(n))),
     inputs: () => elements(tree).filter(n => n.type === 'input'),
     text: () => text(tree),

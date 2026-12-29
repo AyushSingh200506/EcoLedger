@@ -36,6 +36,11 @@ function renderReports(api, clipboard) {
       }
     },
   };
+  const pdfDownloadPath = path.join(__dirname, '../src/utils/pdfDownload.js');
+  const pdfMod = { exports: {} };
+  const pdfCompiled = transformSync(fs.readFileSync(pdfDownloadPath, 'utf8'), { loader: 'js', format: 'cjs' });
+  new Function('module', 'exports', 'require', pdfCompiled.code)(pdfMod, pdfMod.exports, require);
+
   const stubs = {
     react: hooks,
     '../services/api': api,
@@ -43,6 +48,7 @@ function renderReports(api, clipboard) {
     '../components/EmissionFactorVerificationBox': { EmissionFactorVerificationBox: 'section' },
     '../components/TransparencyDisclosuresBox': { TransparencyDisclosuresBox: 'section' },
     '../utils/factorLabels': require('../src/utils/factorLabels.js'),
+    '../utils/pdfDownload': pdfMod.exports,
     'lucide-react': new Proxy({}, { get: () => 'span' }),
   };
   const file = path.join(__dirname, '../src/pages/Reports.jsx');

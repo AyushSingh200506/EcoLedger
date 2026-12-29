@@ -895,7 +895,8 @@ describe('EcoLedger Backend API Integration Tests', () => {
     assert.match(defPdfText, /1,785 kg CO2e/);
     assert.match(defPdfText, /Unverified factor - source pending/);
     assert.ok(!defPdfText.includes('TODO_VERIFY'));
-    assert.match(defPdfText, /\* Indicates a factor marked Unverified factor - source pending/);
+    assert.match(defPdfText, /\* Indicates Unverified factor - source pending/);
+    assert.match(defPdfText, /Excluded records are never counted as zero\./);
 
     // Regenerating the same period supersedes the old passport and keeps only 1 active passport per period
     const regenRes = await request(app)

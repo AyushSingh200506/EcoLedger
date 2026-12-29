@@ -1,0 +1,8 @@
+{
+  "buildCommand": "npm --prefix frontend run build",
+  "installCommand": "npm ci --prefix frontend",
+  "outputDirectory": "frontend/dist",
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

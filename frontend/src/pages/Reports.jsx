@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { EmissionFactorVerificationBox } from '../components/EmissionFactorVerificationBox';
 import { TransparencyDisclosuresBox } from '../components/TransparencyDisclosuresBox';
 import { geographicProxyLabels } from '../utils/factorLabels';
+import { isPdfBlob } from '../utils/pdfDownload';
 
 function formatPassportDate(report) {
   const raw = report?.generatedAt || report?.createdAt;
@@ -34,26 +35,34 @@ export default function Reports() {
   const [createdLinks, setCreatedLinks] = useState({});
   const [shareNotice, setShareNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [downloadingId, setDownloadingId] = useState(null);
   const [regeneratedMsg, setRegeneratedMsg] = useState('');
+  const [reportsError, setReportsError] = useState('');
+  const [downloadError, setDownloadError] = useState(null);
 
   useEffect(() => {
     setPeriod(selectedPeriod);
   }, [selectedPeriod]);
 
   const loadReports = async () => {
-    const { data } = await api.get('/reports');
-    setReports(data);
-    const shareEntries = await Promise.all(
-      data.map(async (r) => {
-        try {
-          const sRes = await api.get(`/reports/${r._id}/shares`);
-          return [r._id, sRes.data];
-        } catch {
-          return [r._id, []];
-        }
-      })
-    );
-    setSharesByReport(Object.fromEntries(shareEntries));
+    setReportsError('');
+    try {
+      const { data } = await api.get('/reports');
+      setReports(data);
+      const shareEntries = await Promise.all(
+        data.map(async (r) => {
+          try {
+            const sRes = await api.get(`/reports/${r._id}/shares`);
+            return [r._id, sRes.data];
+          } catch {
+            return [r._id, []];
+          }
+        })
+      );
+      setSharesByReport(Object.fromEntries(shareEntries));
+    } catch {
+      setReportsError('Passport list unavailable. Please retry.');
+    }
   };
 
   const loadPreview = async (targetPeriod, isActive = () => true) => {
@@ -78,7 +87,7 @@ export default function Reports() {
 
   useEffect(() => {
     requests.mounted = true;
-    loadReports().catch(() => setRegeneratedMsg('Passport list unavailable. Reload to retry.'));
+    loadReports();
     return () => { requests.mounted = false; requests.preview++; };
   }, []);
 
@@ -121,15 +130,61 @@ export default function Reports() {
   };
 
   const handleDownload = async (report) => {
-    const res = await api.get(`/reports/${report._id}/download`, { responseType: 'blob' });
-    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Supplier-Carbon-Passport-${report.reportingPeriod}.pdf`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
+    if (!report?._id || downloadingId === report._id) return;
+    setDownloadError(null);
+    setDownloadingId(report._id);
+    let url;
+    let a;
+    try {
+      const res = await api.get(`/reports/${report._id}/download`, { responseType: 'blob' });
+      const contentType = String(res?.headers?.['content-type'] || '').toLowerCase();
+      const nonPdfMime =
+        contentType &&
+        (contentType.includes('application/json') || contentType.includes('text/html'));
+      if (res?.status != null && (res.status < 200 || res.status >= 300)) {
+        const err = new Error(`PDF download failed with HTTP ${res.status}. Please retry.`);
+        err.isHttpFailure = true;
+        throw err;
+      }
+      if (nonPdfMime || !(await isPdfBlob(res?.data))) {
+        const err = new Error('Downloaded response was not a valid PDF file. Please retry.');
+        err.isInvalidPdf = true;
+        throw err;
+      }
+      url = window.URL.createObjectURL(new Blob([res.data], { type: 'application/pdf' }));
+      a = document.createElement('a');
+      a.href = url;
+      a.download = `Supplier-Carbon-Passport-${report.reportingPeriod}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+    } catch (err) {
+      let message = 'PDF download failed or returned an invalid file. Please retry.';
+      if (err?.isInvalidPdf || err?.isHttpFailure) {
+        message = err.message;
+      } else if (err?.response) {
+        let detail = '';
+        if (err.response.data && typeof err.response.data.text === 'function') {
+          try {
+            const parsed = JSON.parse(await err.response.data.text());
+            if (typeof parsed?.error === 'string') detail = parsed.error;
+          } catch {
+            // Ignore non-JSON error blob bodies
+          }
+        } else if (typeof err.response.data?.error === 'string') {
+          detail = err.response.data.error;
+        }
+        message = detail
+          ? `PDF download failed (${detail}). Please retry.`
+          : `PDF download failed (HTTP ${err.response.status}). Please retry.`;
+      } else {
+        message = 'Network error while downloading PDF. Check your connection and retry.';
+      }
+      setDownloadError({ report, message });
+    } finally {
+      setDownloadingId(null);
+      a?.remove();
+      if (url) window.URL.revokeObjectURL(url);
+    }
   };
 
   const handleShare = async (reportId) => {
@@ -169,6 +224,27 @@ export default function Reports() {
 
   return (
     <div className="space-y-6">
+      {downloadError && (
+        <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-700 flex flex-wrap items-center justify-between gap-2">
+          <span>{downloadError.message}</span>
+          <button
+            type="button"
+            onClick={() => handleDownload(downloadError.report)}
+            disabled={downloadingId === downloadError.report?._id}
+            className="underline font-semibold disabled:opacity-50"
+          >
+            Retry Download
+          </button>
+        </div>
+      )}
+      {reportsError && (
+        <div role="alert" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>{reportsError}</span>
+          <button type="button" onClick={loadReports} className="underline font-semibold">
+            Retry
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Supplier Carbon Passport</h1>
@@ -222,7 +298,7 @@ export default function Reports() {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
               <div className="text-slate-500">Total GHG Emissions</div>
               <div className="text-lg font-bold text-slate-900">
@@ -323,9 +399,10 @@ export default function Reports() {
                     </button>
                     <button
                       onClick={() => handleDownload(r)}
-                      className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg"
+                      disabled={downloadingId === r._id}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg disabled:opacity-50"
                     >
-                      <FileDown className="w-4 h-4" /> Download PDF
+                      <FileDown className="w-4 h-4" /> {downloadingId === r._id ? 'Downloading...' : 'Download PDF'}
                     </button>
                   </div>
                 </div>

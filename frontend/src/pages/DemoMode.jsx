@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ScopeBadge } from '../components/ScopeBadge';
 import { sampleCompany, samplePeriods, sampleInvoices, sampleRecommendations, samplePortfolio } from '../data/demoSample';
 
@@ -85,7 +85,16 @@ export function DemoPanel({ section, budget = 100000, onBudgetChange = () => {} 
 }
 
 export default function DemoMode() {
-  const [section, setSection] = useState('Overview');
+  const [params] = useSearchParams();
+  const requestedSection = (params.get('section') || '').trim().toLowerCase();
+  const section = sections.find(item => item.toLowerCase() === requestedSection) || 'Overview';
+  const sectionUrl = item => {
+    const next = new URLSearchParams(params);
+    if (item === 'Overview') next.delete('section');
+    else next.set('section', item.toLowerCase());
+    const query = next.toString();
+    return `/demo${query ? `?${query}` : ''}`;
+  };
   const [budget, setBudget] = useState(100000);
   return <div className="min-h-screen bg-slate-50 text-slate-900">
     <header className="border-b bg-slate-900 text-white">
@@ -98,9 +107,9 @@ export default function DemoMode() {
     <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
       <p className="text-sm text-slate-600">Fictional manufacturing inventory · March–May 2026 · Read-only presentation</p>
       <nav aria-label="Demo sections" className="flex flex-wrap gap-2">{sections.map(item =>
-        <button key={item} type="button" aria-pressed={section === item} onClick={() => setSection(item)}
+        <Link key={item} to={sectionUrl(item)} aria-current={section === item ? 'page' : undefined}
           className={`rounded-lg px-3 py-2 text-sm font-medium ${section === item
-            ? 'bg-emerald-700 text-white' : 'bg-white border text-slate-700'}`}>{item}</button>)}</nav>
+            ? 'bg-emerald-700 text-white' : 'bg-white border text-slate-700'}`}>{item}</Link>)}</nav>
       <DemoPanel section={section} budget={budget} onBudgetChange={setBudget} />
     </main>
   </div>;

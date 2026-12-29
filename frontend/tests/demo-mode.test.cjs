@@ -40,22 +40,30 @@ test('sample sections render read-only invoices, analytics and budget scenarios'
   assert.doesNotMatch(render('Recommendations'), /<button/);
 });
 
-test('demo navigation changes sections without an authentication call', () => {
-  const state = [];
-  let cursor = 0;
-  const hooks = { ...React, useState(initial) {
-    const i = cursor++;
-    if (!(i in state)) state[i] = initial;
-    return [state[i], value => { state[i] = value; }];
-  } };
-  const { default: DemoMode, DemoPanel } = loadDemo({ react: hooks });
-  const walk = node => Array.isArray(node) ? node.flatMap(walk)
-    : React.isValidElement(node) ? [node, ...walk(node.props.children)] : [];
-  const render = () => { cursor = 0; return walk(DemoMode()); };
-  for (const section of ['Invoices', 'Analytics', 'Recommendations', 'Optimizer']) {
-    const button = render().find(node => node.type === 'button' && node.props.children === section);
-    button.props.onClick();
-    assert.equal(render().find(node => node.type === DemoPanel).props.section, section);
+test('demo navigation persists sections in URL query parameters without an authentication call', () => {
+  const { default: DemoMode } = loadDemo();
+  const cases = [
+    ['/demo', 'Overview', /Carbon footprint dashboard/],
+    ['/demo?section=invoices', 'Invoices', /Sample invoice ledger/],
+    ['/demo?section=Analytics', 'Analytics', /Monthly emissions trend/],
+    ['/demo?section=recommendations', 'Recommendations', /Sample recommendations/],
+    ['/demo?section=optimizer', 'Optimizer', /Illustrative budget optimizer/],
+  ];
+  for (const [entry, section, heading] of cases) {
+    const html = renderToStaticMarkup(
+      React.createElement(MemoryRouter, { initialEntries: [entry] }, React.createElement(DemoMode))
+    );
+    assert.match(html, heading);
+    assert.match(
+      html,
+      new RegExp(`aria-current="page"[^>]*>${section}<`)
+    );
+  }
+  const overviewHtml = renderToStaticMarkup(
+    React.createElement(MemoryRouter, { initialEntries: ['/demo'] }, React.createElement(DemoMode))
+  );
+  for (const slug of ['invoices', 'analytics', 'recommendations', 'optimizer']) {
+    assert.match(overviewHtml, new RegExp(`href="/demo\\?section=${slug}"`));
   }
 });
 

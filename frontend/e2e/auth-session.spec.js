@@ -127,7 +127,7 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
     }
   });
 
-  test('2. Demo login ("Try Demo Company") and password login set HttpOnly cookies and survive F5 reload', async ({ browser }) => {
+  test('2. Public demo entry avoids /auth/demo and password login sets HttpOnly cookies that survive F5 reload', async ({ browser }) => {
     const context = await browser.newContext({ baseURL: stack.baseUrl });
     const page = await context.newPage();
     const authTrace = [];
@@ -139,28 +139,15 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
 
     try {
       await page.goto('/login');
-      await Promise.all([
-        page.waitForURL((url) => url.pathname === '/'),
-        page.getByRole('button', { name: /Try Demo Company/i }).click(),
-      ]);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      const demoLink = page.getByRole('link', { name: /Explore Sample Dashboard/i });
+      await expect(demoLink).toBeVisible();
+      await expect(demoLink).toHaveAttribute('href', '/demo');
+      await demoLink.click();
+      await expect(page).toHaveURL(/\/demo$/);
+      await expect(page.getByRole('heading', { name: 'Cedar Forge Sample Works' })).toBeVisible();
+      expect(authTrace.some((entry) => entry.includes('/auth/demo'))).toBe(false);
 
-      const demoCookie = await getRefreshCookie(context);
-      expect(demoCookie).not.toBeNull();
-      expect(demoCookie.httpOnly).toBe(true);
-      expect(demoCookie.path).toBe('/api/v1/auth');
-      assertNoPersistedJwt(await readBrowserStorage(page), [demoCookie.value]);
-
-      await page.reload({ waitUntil: 'networkidle' });
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
-      assertNoPersistedJwt(await readBrowserStorage(page));
-
-      await Promise.all([
-        page.waitForURL((url) => url.pathname === '/login'),
-        page.getByRole('button', { name: /Sign Out/i }).click(),
-      ]);
-      expect(await getRefreshCookie(context)).toBeNull();
-
+      await page.goto('/login');
       const unique = crypto.randomUUID().slice(0, 8);
       const email = `e2e-login-${unique}@example.test`;
       const companyName = `Login Alloy ${unique}`;
@@ -169,6 +156,7 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
         page.waitForURL((url) => url.pathname === '/login'),
         page.getByRole('button', { name: /Sign Out/i }).click(),
       ]);
+      expect(await getRefreshCookie(context)).toBeNull();
 
       await page.locator('input[type="email"]').fill(email);
       await page.locator('input[type="password"]').fill(STRONG_PASSWORD);
@@ -244,7 +232,7 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
       // Anonymous visitor navigating to protected root redirects cleanly to /login without error banner
       await page.goto('/');
       await page.waitForURL((url) => url.pathname === '/login');
-      await expect(page.getByRole('button', { name: /Try Demo Company/i })).toBeVisible();
+      await expect(page.getByRole('link', { name: /Explore Sample Dashboard/i })).toBeVisible();
       await expect(page.getByText('Session service unavailable.')).toHaveCount(0);
 
       // Anonymous reload on /login stays on /login cleanly
@@ -298,7 +286,17 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
     }
   });
 
-  test('8. Delayed initial loadSession 400 failure after Try Demo Company login does not clear the active session', async ({ browser }) => {
+  test('8. Delayed initial loadSession 400 failure after Sign In does not clear the active session', async ({ browser }) => {
+    const seedContext = await browser.newContext({ baseURL: stack.baseUrl });
+    const unique = crypto.randomUUID().slice(0, 8);
+    const email = `e2e-race-${unique}@example.test`;
+    const companyName = `Race Works ${unique}`;
+    const regRes = await seedContext.request.post(`${stack.baseUrl}/api/v1/auth/register`, {
+      data: { name: 'Race Owner', email, companyName, password: STRONG_PASSWORD },
+    });
+    expect(regRes.status()).toBe(201);
+    await seedContext.close();
+
     const context = await browser.newContext({ baseURL: stack.baseUrl });
     const page = await context.newPage();
 
@@ -326,12 +324,14 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
       await page.route('**/api/v1/auth/refresh', delayedRefreshHandler);
       await page.goto('/login');
 
-      // Complete demo login while initial /auth/refresh from /login mount is still in flight
+      // Complete password login while initial /auth/refresh from /login mount is still in flight
+      await page.locator('input[type="email"]').fill(email);
+      await page.locator('input[type="password"]').fill(STRONG_PASSWORD);
       await Promise.all([
         page.waitForURL((url) => url.pathname === '/'),
-        page.getByRole('button', { name: /Try Demo Company/i }).click(),
+        page.getByRole('button', { name: 'Sign In' }).click(),
       ]);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      await expect(page.locator('header')).toContainText(companyName);
 
       // Release the delayed initial 400 refresh failure after dashboard is mounted
       releaseInitialRefresh();
@@ -339,14 +339,14 @@ test.describe('EcoLedger Authentication & Session Continuity (Chromium E2E)', ()
 
       // Authenticated session must stay intact (not bounced back to /login)
       await expect(page).toHaveURL(/\/$/);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      await expect(page.locator('header')).toContainText(companyName);
       expect((await readBrowserStorage(page)).localStorage.ecoledger_session_hint).toBe('1');
       expect(await getRefreshCookie(context)).not.toBeNull();
 
       // Subsequent F5 reload against unrouted backend still restores cleanly
       await page.unroute('**/api/v1/auth/refresh', delayedRefreshHandler);
       await page.reload({ waitUntil: 'networkidle' });
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      await expect(page.locator('header')).toContainText(companyName);
     } finally {
       await context.close();
     }
@@ -366,12 +366,13 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
     const page = await context.newPage();
 
     try {
-      await page.goto('/login');
-      await Promise.all([
-        page.waitForURL((url) => url.pathname === '/'),
-        page.getByRole('button', { name: /Try Demo Company/i }).click(),
-      ]);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      const unique = crypto.randomUUID().slice(0, 8);
+      const companyName = `Expiry Works ${unique}`;
+      await registerViaUi(page, {
+        name: 'Expiry Tester',
+        email: `e2e-expiry-${unique}@example.test`,
+        companyName,
+      });
 
       // Wait until the real 2s JWT access token has expired on the server
       await page.waitForTimeout(2600);
@@ -405,7 +406,7 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
       expect(initial401s.length).toBeGreaterThanOrEqual(4);
       expect(refreshCalls).toBe(1);
       await expect(page).toHaveURL(/\/$/);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      await expect(page.locator('header')).toContainText(companyName);
     } finally {
       await context.close();
       await shortStack.stop();
@@ -425,12 +426,13 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
     const anonPage = await anonContext.newPage();
 
     try {
-      await page.goto('/login');
-      await Promise.all([
-        page.waitForURL((url) => url.pathname === '/'),
-        page.getByRole('button', { name: /Try Demo Company/i }).click(),
-      ]);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      const unique = crypto.randomUUID().slice(0, 8);
+      const companyName = `Rate Works ${unique}`;
+      await registerViaUi(page, {
+        name: 'Rate Tester',
+        email: `e2e-rate-${unique}@example.test`,
+        companyName,
+      });
 
       // Exhaust the 10-request / 15-min refreshLimiter bucket via real F5 reloads
       let saw429 = false;
@@ -468,12 +470,12 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
     }
   });
 
-  test('7. NODE_ENV=production enforces Secure HttpOnly SameSite=Lax refresh cookies over HTTPS across reload and logout', async ({ browser }) => {
+  test('7. NODE_ENV=production enforces Secure HttpOnly SameSite=None refresh cookies over HTTPS, blocks cross-origin mutations, and survives reload/logout', async ({ browser }) => {
     const httpsPort = await getFreePort();
     const httpsOrigin = `https://127.0.0.1:${httpsPort}`;
     const prodBackend = await startBackend({
       nodeEnv: 'production',
-      demoMode: true,
+      demoMode: false,
       disableRateLimit: true,
       clientUrl: httpsOrigin,
     });
@@ -491,20 +493,31 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
     const page = await context.newPage();
 
     try {
-      await page.goto('/login');
-      await Promise.all([
-        page.waitForURL((url) => url.pathname === '/'),
-        page.getByRole('button', { name: /Try Demo Company/i }).click(),
-      ]);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      const unique = crypto.randomUUID().slice(0, 8);
+      const companyName = `HTTPS Works ${unique}`;
+      await registerViaUi(page, {
+        name: 'HTTPS Tester',
+        email: `e2e-https-${unique}@example.test`,
+        companyName,
+      });
 
       const prodCookie1 = await getRefreshCookie(context);
       expect(prodCookie1).not.toBeNull();
       expect(prodCookie1.secure).toBe(true);
       expect(prodCookie1.httpOnly).toBe(true);
-      expect(prodCookie1.sameSite).toBe('Lax');
+      expect(prodCookie1.sameSite).toBe('None');
       expect(prodCookie1.path).toBe('/api/v1/auth');
       assertNoPersistedJwt(await readBrowserStorage(page), [prodCookie1.value]);
+
+      // Production Origin CSRF guard must block cookie-bearing auth mutations from untrusted origins
+      const badOriginRes = await context.request.post(`${httpsProxy.url}/api/v1/auth/refresh`, {
+        headers: {
+          Origin: 'https://untrusted.example',
+          Cookie: `ecoledger_refresh_token=${encodeURIComponent(prodCookie1.value)}`,
+        },
+        data: {},
+      });
+      expect(badOriginRes.status()).toBe(403);
 
       // F5 reload over HTTPS sends the Secure cookie and rotates it cleanly
       const refreshPromise = page.waitForResponse(
@@ -512,7 +525,7 @@ test.describe('EcoLedger Short-TTL Expiry, Rate Limit & Production HTTPS Secure 
       );
       await page.reload({ waitUntil: 'networkidle' });
       expect((await refreshPromise).status()).toBe(200);
-      await expect(page.locator('header')).toContainText('ABC Manufacturing Pvt. Ltd.');
+      await expect(page.locator('header')).toContainText(companyName);
 
       const prodCookie2 = await getRefreshCookie(context);
       expect(prodCookie2).not.toBeNull();
