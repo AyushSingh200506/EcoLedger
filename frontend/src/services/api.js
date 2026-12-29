@@ -1,7 +1,14 @@
 import axios from 'axios';
 
+function resolveApiBaseUrl(configured) {
+  const base = (configured?.trim() || '/api/v1').replace(/\/+$/, '');
+  if (/^https?:\/\/[^/]+$/i.test(base)) return base + '/api/v1';
+  if (base.endsWith('/api')) return base + '/v1';
+  return base;
+}
+
 const api = axios.create({
-  baseURL: (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, ''),
+  baseURL: resolveApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
   timeout: 30000,
   withCredentials: true,
 });

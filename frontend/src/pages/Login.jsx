@@ -2,13 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Leaf, Sparkles, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-
-function authErrorMessage(err, fallback) {
-  const error = err?.response?.data?.error;
-  if (typeof error === 'string' && error.trim()) return error;
-  if (typeof error?.message === 'string' && error.message.trim()) return error.message;
-  return fallback;
-}
+import { authErrorMessage } from '../utils/authErrorMessage';
 
 export default function Login() {
   const { login, demoLogin } = useAuth();

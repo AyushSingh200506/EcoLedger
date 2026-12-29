@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Leaf } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { authErrorMessage } from '../utils/authErrorMessage';
 
 export default function Register() {
   const { register } = useAuth();
@@ -28,7 +29,7 @@ export default function Register() {
       await register(form);
       navigate('/');
     } catch (err) {
-      setError(err.response?.data?.error || 'Registration failed');
+      setError(authErrorMessage(err, 'Registration failed'));
     } finally {
       setBusy(false);
     }
