@@ -249,7 +249,7 @@ export default function Dashboard() {
       )}
 
       {/* KPI Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-3 sm:p-5 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>Total CO₂e Emissions</span>
@@ -383,12 +383,12 @@ export default function Dashboard() {
 
       {/* Hotspots & Top Recommendations */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-4">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Flame className="w-4 h-4 text-amber-500" /> Top 3 Emission Hotspots
+              <Flame className="w-4 h-4 text-amber-500 shrink-0" /> Top 3 Emission Hotspots
             </h2>
-            <Link to="/analytics" className="text-xs font-medium text-emerald-700 hover:underline">
+            <Link to="/analytics" className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
               Full Analytics →
             </Link>
           </div>
@@ -397,10 +397,10 @@ export default function Dashboard() {
           ) : (
             <div className="space-y-3">
               {topHotspots.map((h, i) => (
-                <div key={i} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
-                  <div className="space-y-1">
-                    <div className="font-semibold text-sm text-slate-900">{h.label}</div>
-                    <div className="flex items-center gap-2">
+                <div key={i} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-semibold text-sm text-slate-900 break-words">{h.label}</div>
+                    <div className="flex flex-wrap items-center gap-2">
                       <ScopeBadge scope={h.scope} />
                       <span className="text-[11px] text-slate-500 capitalize">{h.dataQuality?.replace('_', ' ')}</span>
                       {(h.unverified || h.verificationStatus === 'TODO_VERIFY') && (
@@ -410,7 +410,7 @@ export default function Dashboard() {
                       )}
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <div className="font-bold text-slate-900">{h.emissionsKg.toLocaleString()} kg</div>
                     <div className="text-xs text-slate-500">{h.sharePct}% of total</div>
                   </div>
@@ -420,12 +420,12 @@ export default function Dashboard() {
           )}
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-4">
             <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <Package className="w-4 h-4 text-emerald-600" /> Top Recommended Actions
+              <Package className="w-4 h-4 text-emerald-600 shrink-0" /> Top Recommended Actions
             </h2>
-            <Link to="/recommendations" className="text-xs font-medium text-emerald-700 hover:underline">
+            <Link to="/recommendations" className="text-xs font-medium text-emerald-700 hover:underline shrink-0">
               View All & Optimize →
             </Link>
           </div>
@@ -434,14 +434,14 @@ export default function Dashboard() {
           ) : (
             <div className="space-y-3">
               {topRecs.map((rec) => (
-                <div key={rec._id} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                <div key={rec._id} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
                   <div className="min-w-0">
-                    <div className="font-semibold text-sm text-slate-900 truncate">{rec.title}</div>
+                    <div className="font-semibold text-sm text-slate-900 break-words sm:truncate">{rec.title}</div>
                     <div className="text-xs text-slate-500 mt-0.5">
                       CAPEX ₹{rec.estimatedInvestment.toLocaleString()} · Payback {rec.paybackMonths == null ? 'never' : `${rec.paybackMonths} mo`} · Score {rec.priorityScore}/100
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
+                  <div className="sm:text-right shrink-0">
                     <div className="font-bold text-emerald-700 text-sm">
                       -{(rec.annualEmissionReduction / 1000).toFixed(1)} t CO₂/yr
                     </div>

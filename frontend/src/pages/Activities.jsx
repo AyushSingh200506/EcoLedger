@@ -12,6 +12,7 @@ import {
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { ScopeBadge } from '../components/ScopeBadge';
+import { usePageResources } from '../hooks/usePageResources';
 
 const ACTIVITY_PRESETS = {
   electricity: {
@@ -53,10 +54,17 @@ function getCompatibleUnits(activityType, subType) {
 export default function Activities() {
   const { selectedPeriod, setSelectedPeriod } = useAuth();
   const [tab, setTab] = useState('manual'); // 'manual' | 'upload'
-  const [activities, setActivities] = useState([]);
-  const [summary, setSummary] = useState(null);
   const [scopeFilter, setScopeFilter] = useState('');
-  const [loading, setLoading] = useState(true);
+  const { data, errors, loading, reload } = usePageResources(`${selectedPeriod}:${scopeFilter}`, {
+    activities: async () => {
+      const params = new URLSearchParams();
+      if (selectedPeriod) params.set('period', selectedPeriod);
+      if (scopeFilter) params.set('scope', scopeFilter);
+      return (await api.get(`/activities?${params.toString()}`)).data;
+    },
+    summary: async () => (await api.get(selectedPeriod ? `/calculations/summary?period=${selectedPeriod}` : '/calculations/summary')).data,
+  });
+  const { activities = [], summary } = data;
   const [banner, setBanner] = useState(null);
 
   // Manual form
@@ -81,27 +89,7 @@ export default function Activities() {
     setManual((m) => ({ ...m, reportingPeriodKey: selectedPeriod }));
   }, [selectedPeriod]);
 
-  const fetchActivities = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (selectedPeriod) params.set('period', selectedPeriod);
-      if (scopeFilter) params.set('scope', scopeFilter);
-      const summaryUrl = selectedPeriod ? `/calculations/summary?period=${selectedPeriod}` : '/calculations/summary';
-      const [actRes, sumRes] = await Promise.all([
-        api.get(`/activities?${params.toString()}`),
-        api.get(summaryUrl),
-      ]);
-      setActivities(actRes.data);
-      setSummary(sumRes.data);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchActivities();
-  }, [selectedPeriod, scopeFilter]);
+  const fetchActivities = () => reload(true);
 
   const handleActivityTypeChange = (newType) => {
     const preset = ACTIVITY_PRESETS[newType];
@@ -261,8 +249,10 @@ export default function Activities() {
   };
 
   const handleDelete = async (id) => {
-    await api.delete(`/activities/${id}`);
-    fetchActivities();
+    try {
+      await api.delete(`/activities/${id}`);
+      await fetchActivities();
+    } catch { setBanner({ type: 'error', text: 'Could not delete activity. Please retry.' }); }
   };
 
   return (
@@ -274,6 +264,26 @@ export default function Activities() {
         </p>
       </div>
 
+      {loading && <p role="status" className="text-xs text-slate-500">Loading activities…</p>}
+      {Object.keys(errors).length > 0 && (
+        <div role="alert" className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Unavailable:{' '}
+            {Object.keys(errors)
+              .map((k) => (k === 'activities' ? 'Activity list' : k === 'summary' ? 'Emissions summary' : k))
+              .join(', ')}.
+            {errors.summary && !errors.activities ? ' Activity ledger remains available; excluded-record warnings could not be verified.' : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => reload()}
+            disabled={loading}
+            className="underline font-semibold disabled:opacity-50"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {banner && (
         <div
           className={`p-3.5 rounded-xl border text-sm flex items-center gap-2.5 ${
@@ -707,6 +717,15 @@ export default function Activities() {
                 <tr>
                   <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
                     Loading records...
+                  </td>
+                </tr>
+              ) : errors.activities && !data.activities ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-amber-800">
+                    Activity list unavailable.{' '}
+                    <button type="button" onClick={() => reload()} disabled={loading} className="underline font-semibold">
+                      Retry
+                    </button>
                   </td>
                 </tr>
               ) : activities.length === 0 ? (

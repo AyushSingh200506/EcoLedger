@@ -90,10 +90,36 @@ export async function startBackend({
   let mongod = null;
   const env = { ...process.env };
   delete env.MONGODB_URI;
+  delete env.CLIENT_URL;
   if (nodeEnv === 'production') {
-    const { MongoMemoryServer } = backendRequire('mongodb-memory-server');
-    mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 30000 } });
-    env.MONGODB_URI = mongod.getUri('ecoledger_e2e_prod');
+    const { MongoMemoryReplSet } = backendRequire('mongodb-memory-server');
+    const { MongoClient } = backendRequire('mongoose').mongo;
+    const { acquireOwnership } = backendRequire(path.join(BACKEND_DIR, 'src/services/migrationOwnership.js'));
+    const { runInvoiceMigration, mongoStore } = backendRequire(path.join(BACKEND_DIR, 'src/services/invoiceMigration.js'));
+    const { factorManifest, deployFactors, FACTOR_VERSION } = backendRequire(path.join(BACKEND_DIR, 'src/services/businessInitialization.js'));
+
+    mongod = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
+    const prodUri = mongod.getUri('ecoledger_e2e_prod');
+    const client = new MongoClient(prodUri);
+    try {
+      await client.connect();
+      const db = client.db('ecoledger_e2e_prod');
+      const ownership = await acquireOwnership(client, db);
+      try {
+        await runInvoiceMigration(mongoStore(db, ownership));
+      } finally {
+        await ownership.release();
+      }
+      const factors = await acquireOwnership(client, db, { resourceId: FACTOR_VERSION });
+      try {
+        await deployFactors(db, factors, await factorManifest());
+      } finally {
+        await factors.release();
+      }
+    } finally {
+      await client.close();
+    }
+    env.MONGODB_URI = prodUri;
   }
   Object.assign(env, {
     NODE_ENV: nodeEnv,
@@ -157,8 +183,8 @@ export async function startBackend({
   };
 }
 
-export async function startVite({ backendPort }) {
-  const port = await getFreePort();
+export async function startVite({ backendPort, port: requestedPort }) {
+  const port = requestedPort || (await getFreePort());
   const viteBin = path.join(FRONTEND_DIR, 'node_modules', 'vite', 'bin', 'vite.js');
   let logs = '';
   const child = spawn(
@@ -300,8 +326,13 @@ export async function startHttpsProxy({ backendPort, vitePort, port: requestedPo
 }
 
 export async function startTestStack(options = {}) {
-  const backend = await startBackend(options);
-  const vite = await startVite({ backendPort: backend.port });
+  const vitePort = await getFreePort();
+  const viteOrigin = `http://127.0.0.1:${vitePort}`;
+  const backend = await startBackend({
+    clientUrl: options.clientUrl ?? viteOrigin,
+    ...options,
+  });
+  const vite = await startVite({ backendPort: backend.port, port: vitePort });
   return {
     backend,
     vite,

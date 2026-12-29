@@ -91,7 +91,7 @@ export default function Simulator() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">What-If Decarbonization Simulator</h1>
           <p className="text-sm text-slate-500">
@@ -108,7 +108,7 @@ export default function Simulator() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Controls */}
-        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-5">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <Sliders className="w-4 h-4 text-emerald-600" /> Operational Reduction Levers
           </div>
@@ -176,7 +176,7 @@ export default function Simulator() {
         </div>
 
         {/* Live Projection */}
-        <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm space-y-5">
+        <div className="min-w-0 bg-white rounded-xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-5">
           {error ? (
             <div className="h-64 flex flex-col items-center justify-center text-center space-y-3 px-4">
               <p className="text-sm text-slate-700">
@@ -205,7 +205,7 @@ export default function Simulator() {
               </>
             ) : (
               <>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200">
                   <div className="text-xs text-emerald-800 font-medium">Projected Footprint Cut</div>
                   <div className="text-2xl font-bold text-emerald-900 mt-1">-{result.reductionPct}%</div>

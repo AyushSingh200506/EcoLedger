@@ -158,7 +158,7 @@ export default function Layout() {
                   if (!val) return;
                   setSelectedPeriod(val);
                 }}
-                className="bg-transparent font-semibold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 w-[112px] sm:w-auto"
+                className="bg-transparent font-semibold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 w-[128px] sm:w-auto min-w-0"
               />
             </label>
           </div>
