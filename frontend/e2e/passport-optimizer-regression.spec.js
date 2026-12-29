@@ -87,6 +87,26 @@ test.describe('Carbon Passport PDF, Optimizer Retry & Share-Link Expiry (Chromiu
       await paybackInput.fill('48');
       await expect(page.getByText('Total CO₂e Cut')).toBeVisible();
 
+      // Verify Pareto Frontier chart SVG & dots render in authenticated mode
+      const recSvg = page.locator('svg.recharts-surface').first();
+      await expect(recSvg).toBeVisible();
+      const recBox = await recSvg.boundingBox();
+      expect(recBox.width).toBeGreaterThan(100);
+      expect(recBox.height).toBeGreaterThan(100);
+      await expect(page.locator('path.recharts-line-curve')).toHaveCount(1);
+      expect(await page.locator('svg.recharts-surface circle').count()).toBeGreaterThanOrEqual(1);
+
+      // Verify What-If Simulator BarChart SVG renders in authenticated mode
+      await page.locator('#app-sidebar').getByRole('link', { name: 'What-if Simulator' }).click();
+      await expect(page.getByRole('heading', { name: 'What-If Decarbonization Simulator' })).toBeVisible();
+      await expect(page.getByText('Projected Footprint Cut')).toBeVisible();
+      const simSvg = page.locator('svg.recharts-surface').first();
+      await expect(simSvg).toBeVisible();
+      const simBox = await simSvg.boundingBox();
+      expect(simBox.width).toBeGreaterThan(100);
+      expect(simBox.height).toBeGreaterThan(100);
+      await expect(page.locator('path.recharts-rectangle')).toHaveCount(2);
+
       // Generate Supplier Carbon Passport for 2026-05 and verify PDF download succeeds cleanly
       await page.locator('#app-sidebar').getByRole('link', { name: 'Reports' }).click();
       await expect(page.getByRole('heading', { name: 'Supplier Carbon Passport', exact: true })).toBeVisible();

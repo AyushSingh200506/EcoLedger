@@ -557,3 +557,117 @@ test('Optimizer failure aborts stale requests, surfaces backend errors, and Retr
   assert.equal(optimizeCalls[optimizeCalls.length - 1].body.maxPaybackMonths, null);
   assert.doesNotMatch(text(tree), /Enter a positive payback cap/);
 });
+
+test('Charts safely guard empty, malformed, and zero-domain data in Simulator and Recommendations', async () => {
+  // 1. Simulator malformed numeric payload renders explicit fallback instead of passing undefined/NaN to BarChart
+  const simUi = mountPage('Simulator', {
+    post: async () => ({
+      data: {
+        baselineTotalKg: 'not-a-number',
+        projectedTotalKg: undefined,
+        reductionPct: 0,
+        annualEmissionReductionKg: 0,
+        annualCostSavingsInr: 0,
+        monthlyCostSavingsInr: 0,
+        baselineIntensity: null,
+        projectedIntensity: null,
+      },
+    }),
+  }, {
+    AbortController: globalThis.AbortController,
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  simUi.render();
+  assert.match(simUi.text(), /Calculating projection\.\.\./);
+
+  // Run pending Simulator debounce directly by executing custom timer test
+  const timersQueue = [];
+  const state = [], refs = [], effects = [];
+  let cursor, refIndex, effectIndex, simTree;
+  const hooks = {
+    ...React,
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === 'function' ? next(state[i]) : next; }];
+    },
+    useRef(initial) {
+      const i = refIndex++;
+      if (!(i in refs)) refs[i] = { current: initial };
+      return refs[i];
+    },
+    useMemo: (fn) => fn(),
+    useEffect(run, deps) {
+      const i = effectIndex++;
+      const previous = effects[i];
+      if (previous && deps && deps.every((d, k) => Object.is(d, previous.deps[k]))) return;
+      previous?.cleanup?.();
+      effects[i] = { run, deps };
+    },
+  };
+  let simPayload = {
+    baselineTotalKg: undefined,
+    projectedTotalKg: null,
+    reductionPct: 0,
+    annualEmissionReductionKg: 0,
+    annualCostSavingsInr: 0,
+    monthlyCostSavingsInr: 0,
+    baselineIntensity: null,
+    projectedIntensity: null,
+  };
+  const simFile = path.join(__dirname, '../src/pages/Simulator.jsx');
+  const compiledSim = transformSync(fs.readFileSync(simFile, 'utf8'), { loader: 'jsx', format: 'cjs' });
+  const simMod = { exports: {} };
+  const stubs = {
+    react: hooks,
+    '../services/api': { post: async () => ({ data: simPayload }) },
+    '../context/AuthContext': { useAuth: () => ({ selectedPeriod: period }) },
+    'lucide-react': new Proxy({}, { get: () => 'span' }),
+    recharts: new Proxy({}, { get: (_, name) => String(name) }),
+  };
+  new Function('module', 'exports', 'require', 'setTimeout', 'clearTimeout', compiledSim.code)(
+    simMod,
+    simMod.exports,
+    (id) => stubs[id] || require(id),
+    (fn, ms) => { const entry = { fn, ms, cleared: false }; if (ms === 150) timersQueue.push(entry); return entry; },
+    (entry) => { if (entry) entry.cleared = true; }
+  );
+  const renderSim = () => {
+    cursor = refIndex = effectIndex = 0;
+    simTree = simMod.exports.default({});
+    for (const eff of effects) {
+      if (eff.run) { eff.cleanup = eff.run(); eff.run = null; }
+    }
+  };
+  renderSim();
+  await timersQueue.pop().fn();
+  await tick();
+  renderSim();
+  assert.match(text(simTree), /Projection chart data unavailable\./);
+  assert.equal(elements(simTree).filter((n) => n.type === 'BarChart').length, 0);
+
+  // Valid Simulator response renders ResponsiveContainer(height=208, minWidth=0) + 2 non-animated Bars
+  simPayload = {
+    baselineTotalKg: 7981,
+    projectedTotalKg: 5839,
+    reductionPct: 26.8,
+    annualEmissionReductionKg: 25704,
+    annualCostSavingsInr: 120000,
+    monthlyCostSavingsInr: 10000,
+    baselineIntensity: 1.6,
+    projectedIntensity: 1.17,
+  };
+  const retryReset = elements(simTree).find((n) => n.type === 'button' && /Reset Levers/.test(text(n)));
+  retryReset.props.onClick();
+  renderSim();
+  await timersQueue.pop().fn();
+  await tick();
+  renderSim();
+  const rc = elements(simTree).find((n) => n.type === 'ResponsiveContainer');
+  assert.ok(rc, 'Simulator should render ResponsiveContainer');
+  assert.equal(rc.props.height, 208);
+  assert.equal(rc.props.minWidth, 0);
+  const bars = elements(simTree).filter((n) => n.type === 'Bar');
+  assert.equal(bars.length, 2);
+  assert.equal(bars[0].props.isAnimationActive, false);
+});

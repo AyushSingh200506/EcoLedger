@@ -55,7 +55,8 @@ export default function Simulator() {
         setResult(data);
         setError(false);
       } catch {
-        if (cancelled && !timedOut) return;
+        if (cancelled) return;
+        if (!timedOut && controller.signal.aborted) return;
         setResult(null);
         setError(true);
       } finally {
@@ -79,15 +80,25 @@ export default function Simulator() {
       solarGenerationKwh: 0,
     });
 
-  const chartData = result
-    ? [
-        {
-          name: 'Monthly Total CO₂e (kg)',
-          Baseline: result.baselineTotalKg,
-          Projected: result.projectedTotalKg,
-        },
-      ]
-    : [];
+  const baselineKg = Number(result?.baselineTotalKg);
+  const projectedKg = Number(result?.projectedTotalKg);
+  const hasValidChartData =
+    Boolean(result) &&
+    Number.isFinite(baselineKg) &&
+    Number.isFinite(projectedKg) &&
+    baselineKg >= 0 &&
+    projectedKg >= 0;
+
+  const chartData =
+    hasValidChartData && (baselineKg > 0 || projectedKg > 0)
+      ? [
+          {
+            name: 'Monthly Total CO₂e (kg)',
+            Baseline: baselineKg,
+            Projected: projectedKg,
+          },
+        ]
+      : [];
 
   return (
     <div className="space-y-6">
@@ -240,21 +251,25 @@ export default function Simulator() {
                 </div>
               )}
 
-              <div className="h-52">
-                {chartData.length === 0 || (result.baselineTotalKg <= 0 && result.projectedTotalKg <= 0) ? (
+              <div className="min-w-0 w-full h-52">
+                {!hasValidChartData ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    Projection chart data unavailable.
+                  </div>
+                ) : chartData.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-xs text-slate-400">
                     No data for this period
                   </div>
                 ) : (
-                  <ResponsiveContainer width="100%" height="100%">
+                  <ResponsiveContainer width="100%" height={208} minWidth={0}>
                     <BarChart data={chartData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                       <XAxis dataKey="name" tick={{ fontSize: 12 }} />
-                      <YAxis tick={{ fontSize: 12 }} />
+                      <YAxis domain={[0, 'auto']} tick={{ fontSize: 12 }} />
                       <Tooltip />
                       <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Projected" fill="#059669" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Baseline" fill="#94a3b8" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                      <Bar dataKey="Projected" fill="#059669" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                     </BarChart>
                   </ResponsiveContainer>
                 )}

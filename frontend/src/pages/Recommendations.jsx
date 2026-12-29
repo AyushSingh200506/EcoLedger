@@ -452,6 +452,27 @@ export default function Recommendations() {
             )}
 
             {/* Pareto Frontier Chart + Selected Actions Table */}
+            {(() => {
+              const rawPoints = Array.isArray(frontier?.points) ? frontier.points : [];
+              const frontierPoints = rawPoints
+                .map((p) => ({ capex: Number(p?.capex), co2Kg: Number(p?.co2Kg) }))
+                .filter((p) => Number.isFinite(p.capex) && p.capex >= 0 && Number.isFinite(p.co2Kg) && p.co2Kg >= 0)
+                .sort((a, b) => a.capex - b.capex);
+              const budgetNum = Number(budget);
+              const optCapex = Number(optResult.totalInvestment);
+              const optCo2 = Number(optResult.totalAnnualEmissionReductionKg);
+              const maxFrontierCapex = Math.max(
+                1000,
+                Number.isFinite(budgetNum) ? budgetNum : 0,
+                Number.isFinite(optCapex) ? optCapex : 0,
+                ...frontierPoints.map((p) => p.capex)
+              );
+              const maxFrontierCo2 = Math.max(
+                100,
+                Number.isFinite(optCo2) ? optCo2 : 0,
+                ...frontierPoints.map((p) => p.co2Kg)
+              );
+              return (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="min-w-0 bg-white/5 border border-white/10 rounded-lg p-3 sm:p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -464,19 +485,28 @@ export default function Recommendations() {
                   <div className="h-56 flex items-center justify-center text-xs text-amber-200 text-center px-3">
                     {frontierError}
                   </div>
+                ) : !frontier && optBusy ? (
+                  <div className="h-56 flex items-center justify-center text-xs text-slate-300 text-center px-3">
+                    Calculating Pareto frontier...
+                  </div>
+                ) : frontierPoints.length === 0 ? (
+                  <div className="h-56 flex items-center justify-center text-xs text-slate-300 text-center px-3">
+                    No Pareto frontier points available for these constraints.
+                  </div>
                 ) : (
-                  <div className="h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={frontier?.points || []}>
+                  <div className="min-w-0 w-full h-56">
+                  <ResponsiveContainer width="100%" height={224} minWidth={0}>
+                    <LineChart data={frontierPoints}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
                       <XAxis
                         dataKey="capex"
                         type="number"
-                        domain={[0, 'dataMax']}
+                        domain={[0, maxFrontierCapex]}
                         tick={{ fontSize: 11, fill: '#cbd5e1' }}
                         tickFormatter={(v) => `₹${Math.round(v / 1000)}k`}
                       />
                       <YAxis
+                        domain={[0, maxFrontierCo2]}
                         tick={{ fontSize: 11, fill: '#cbd5e1' }}
                         tickFormatter={(v) => `${(v / 1000).toFixed(1)}t`}
                       />
@@ -491,16 +521,21 @@ export default function Recommendations() {
                         stroke="#34d399"
                         strokeWidth={2.5}
                         dot={{ r: 3, fill: '#34d399' }}
+                        isAnimationActive={false}
                       />
-                      <ReferenceLine x={Number(budget)} stroke="#94a3b8" strokeDasharray="4 4" />
-                      <ReferenceDot
-                        x={optResult.totalInvestment}
-                        y={optResult.totalAnnualEmissionReductionKg}
-                        r={6}
-                        fill="#f59e0b"
-                        stroke="#ffffff"
-                        strokeWidth={2}
-                      />
+                      {Number.isFinite(budgetNum) && (
+                        <ReferenceLine x={budgetNum} stroke="#94a3b8" strokeDasharray="4 4" />
+                      )}
+                      {Number.isFinite(optCapex) && Number.isFinite(optCo2) && (
+                        <ReferenceDot
+                          x={optCapex}
+                          y={optCo2}
+                          r={6}
+                          fill="#f59e0b"
+                          stroke="#ffffff"
+                          strokeWidth={2}
+                        />
+                      )}
                     </LineChart>
                   </ResponsiveContainer>
                   </div>
@@ -550,6 +585,8 @@ export default function Recommendations() {
                 )}
               </div>
             </div>
+              );
+            })()}
           </>
         )}
       </div>
