@@ -388,4 +388,232 @@ describe('Passport PDF persistence/recovery, Optimizer resilience, and Share-Lin
       await new Promise((resolve) => pyStub.close(resolve));
     }
   });
+
+  it('prevents upstream Python 403/401 internal-auth failures from leaking as client 403/401 while preserving auth, RBAC, and tenant isolation across simulate/optimize/frontier', async () => {
+    const { token: orgAToken, orgId: orgAId } = await registerAndSeedPeriod('auth-a@example.com', 'Tenant Alpha', '2026-05');
+    const { token: orgBToken, orgId: orgBId } = await registerAndSeedPeriod('auth-b@example.com', 'Tenant Beta', '2026-05');
+
+    const User = require('../src/models/User');
+    const jwt = require('jsonwebtoken');
+    const { getJwtSecret } = require('../src/middleware/auth');
+    const viewerUser = await User.create({
+      name: 'Alpha Viewer',
+      email: 'viewer-a@example.com',
+      passwordHash: 'unused-hash-in-test',
+      role: 'viewer',
+      organizationId: orgAId,
+      isVerified: true,
+    });
+    const viewerToken = jwt.sign({ userId: String(viewerUser._id), tokenVersion: 0 }, getJwtSecret(), { expiresIn: '5m' });
+
+    const recA = await Recommendation.create({
+      organizationId: orgAId,
+      code: 'LED_RETROFIT',
+      title: 'Alpha LED Action',
+      category: 'energy_efficiency',
+      description: 'Alpha desc',
+      estimatedInvestment: 30000,
+      annualCostSavings: 40000,
+      annualEmissionReduction: 2000,
+      paybackMonths: 9,
+      priorityScore: 75,
+      status: 'suggested',
+      reportingPeriod: '2026-05',
+    });
+    const recB = await Recommendation.create({
+      organizationId: orgBId,
+      code: 'ROOFTOP_SOLAR',
+      title: 'Beta Secret Solar Action',
+      category: 'renewable_energy',
+      description: 'Beta desc',
+      estimatedInvestment: 150000,
+      annualCostSavings: 90000,
+      annualEmissionReduction: 12000,
+      paybackMonths: 20,
+      priorityScore: 80,
+      status: 'suggested',
+      reportingPeriod: '2026-05',
+    });
+
+    const expectedSecret = 'shared-test-internal-secret-at-least-32-chars';
+    const prevSecret = process.env.INTERNAL_SERVICE_SECRET;
+    process.env.INTERNAL_SERVICE_SECRET = expectedSecret;
+    let pythonSecretOnPy = expectedSecret;
+    const seenPayloads = [];
+
+    const pyStub = http.createServer((req, res) => {
+      if (req.url === '/health' || req.url === '/ready') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      const hdr = req.headers['x-internal-secret'];
+      if (hdr !== pythonSecretOnPy) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ detail: 'Forbidden: invalid internal service secret' }));
+        return;
+      }
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        seenPayloads.push({ url: req.url, body });
+        if (req.url === '/internal/recommendations/simulate') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            baselineTotalKg: body.baselineScope2Kg || 3375,
+            projectedTotalKg: 2700,
+            reductionPct: 20,
+            annualEmissionReductionKg: 8100,
+            monthlyCostSavingsInr: 7000,
+            annualCostSavingsInr: 84000,
+            baselineIntensity: 0.68,
+            projectedIntensity: 0.54,
+            usedDefaults: false,
+            defaultsUsed: [],
+          }));
+          return;
+        }
+        if (req.url === '/internal/recommendations/optimize') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            budget: body.budget,
+            mode: body.mode,
+            totalInvestment: 30000,
+            remainingBudget: Math.max(0, body.budget - 30000),
+            totalAnnualEmissionReductionKg: 2000,
+            totalAnnualCostSavingsInr: 40000,
+            portfolioPaybackMonths: 9,
+            npv: 164700,
+            costPerTonneCo2: 2142,
+            selectedIds: body.actions.map((a) => a.id),
+            selectedActions: body.actions.map((a) => ({
+              id: a.id,
+              title: a.title,
+              estimatedInvestment: a.estimatedInvestment,
+              annualEmissionReduction: a.annualEmissionReduction,
+              annualCostSavings: a.annualCostSavings,
+              marginalCo2Kg: a.annualEmissionReduction,
+              marginalSavingsInr: a.annualCostSavings,
+              marginalNpvInr: 164700,
+              group: a.group,
+            })),
+            exact: true,
+            assumptions: { mode: body.mode, maxPaybackMonths: body.maxPaybackMonths, discountRate: 0.1, horizonYears: 7, annuityFactor: 4.8684, isDefaultAssumptions: true },
+            uncertainty: {
+              ranges: {
+                capex: { p10: 30000, p50: 30000, p90: 30000 },
+                annualSaving: { p10: 40000, p50: 40000, p90: 40000 },
+                annualCo2: { p10: 2000, p50: 2000, p90: 2000 },
+                paybackMonths: { p10: 9, p50: 9, p90: 9 },
+              },
+              probabilityPaybackUnderCap: 1.0,
+              paybackCapMonths: body.maxPaybackMonths,
+              draws: 2000,
+              disclosure: 'ranges reflect assumption uncertainty, not measured outcomes',
+            },
+            uncertaintyNote: 'ranges reflect assumption uncertainty, not measured outcomes',
+          }));
+          return;
+        }
+        if (req.url === '/internal/recommendations/frontier') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ points: [{ capex: 0, co2Kg: 0 }, { capex: 30000, co2Kg: 2000 }] }));
+          return;
+        }
+        res.writeHead(404).end();
+      });
+    });
+
+    await new Promise((resolve) => pyStub.listen(0, '127.0.0.1', resolve));
+    // Trailing slash on PYTHON_SERVICE_URL must also work seamlessly
+    process.env.PYTHON_SERVICE_URL = `http://127.0.0.1:${pyStub.address().port}/`;
+
+    const origErr = console.error;
+    const errorLogs = [];
+    console.error = (...args) => errorLogs.push(args.join(' '));
+
+    try {
+      // 1. Unauthenticated requests rejected with 401
+      for (const ep of [
+        ['/api/v1/recommendations/simulate', { period: '2026-05', electricityReductionPct: 10 }],
+        ['/api/v1/recommendations/optimize', { period: '2026-05', budget: 50000, mode: 'max_co2' }],
+        ['/api/v1/recommendations/frontier', { period: '2026-05' }],
+      ]) {
+        await request(app).post(ep[0]).send(ep[1]).expect(401);
+      }
+
+      // 2. Authorized owner and viewer succeed on simulate/optimize/frontier with strict tenant isolation
+      for (const actorToken of [orgAToken, viewerToken]) {
+        const simOk = await request(app)
+          .post('/api/v1/recommendations/simulate')
+          .set('Authorization', `Bearer ${actorToken}`)
+          .send({ period: '2026-05', electricityReductionPct: 20 })
+          .expect(200);
+        assert.equal(simOk.body.projectedTotalKg, 2700);
+
+        const optOk = await request(app)
+          .post('/api/v1/recommendations/optimize')
+          .set('Authorization', `Bearer ${actorToken}`)
+          .send({ period: '2026-05', budget: 50000, mode: 'max_co2', maxPaybackMonths: 48 })
+          .expect(200);
+        assert.deepEqual(optOk.body.selectedIds, [String(recA._id)]);
+        assert.ok(!optOk.body.selectedIds.includes(String(recB._id)));
+
+        const frOk = await request(app)
+          .post('/api/v1/recommendations/frontier')
+          .set('Authorization', `Bearer ${actorToken}`)
+          .send({ period: '2026-05', maxPaybackMonths: 48 })
+          .expect(200);
+        assert.equal(frOk.body.points.length, 2);
+      }
+
+      // Confirm Org A payloads never contained Org B recommendations
+      const optBodiesForA = seenPayloads.filter((p) => p.url !== '/internal/recommendations/simulate');
+      for (const entry of optBodiesForA) {
+        const sentIds = (entry.body.actions || []).map((a) => a.id);
+        assert.ok(!sentIds.includes(String(recB._id)), 'Cross-tenant recommendation leaked to optimizer');
+      }
+
+      // 3. RBAC 403 preserved for viewer on mutating endpoints
+      await request(app)
+        .post('/api/v1/recommendations/generate')
+        .set('Authorization', `Bearer ${viewerToken}`)
+        .send({ period: '2026-05' })
+        .expect(403);
+      await request(app)
+        .patch(`/api/v1/recommendations/${recA._id}/status`)
+        .set('Authorization', `Bearer ${viewerToken}`)
+        .send({ status: 'accepted' })
+        .expect(403);
+
+      // 4. Org B remains isolated and cannot access Org A recommendation
+      await request(app)
+        .get(`/api/v1/recommendations/${recA._id}`)
+        .set('Authorization', `Bearer ${orgBToken}`)
+        .expect(404);
+
+      // 5. Upstream Python 403 (mismatched INTERNAL_SERVICE_SECRET) returns 503 with safe diagnostic log, NEVER 403 Forbidden
+      pythonSecretOnPy = 'different-secret-on-python-service-32chars';
+      for (const [ep, payload] of [
+        ['/api/v1/recommendations/simulate', { period: '2026-05', electricityReductionPct: 20 }],
+        ['/api/v1/recommendations/optimize', { period: '2026-05', budget: 50000, mode: 'max_co2', maxPaybackMonths: 48 }],
+        ['/api/v1/recommendations/frontier', { period: '2026-05', maxPaybackMonths: 48 }],
+      ]) {
+        const res = await request(app)
+          .post(ep)
+          .set('Authorization', `Bearer ${orgAToken}`)
+          .send(payload)
+          .expect(503);
+        assert.equal(res.body.error, 'Calculation service unavailable. Start the Python service on port 8000.');
+      }
+      assert.ok(errorLogs.some((line) => line.includes('upstream internal authentication failed (HTTP_403')));
+      assert.ok(errorLogs.every((line) => !line.includes(expectedSecret) && !line.includes(pythonSecretOnPy)));
+    } finally {
+      console.error = origErr;
+      if (prevSecret === undefined) delete process.env.INTERNAL_SERVICE_SECRET;
+      else process.env.INTERNAL_SERVICE_SECRET = prevSecret;
+      await new Promise((resolve) => pyStub.close(resolve));
+    }
+  });
 });

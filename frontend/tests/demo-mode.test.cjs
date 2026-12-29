@@ -121,6 +121,14 @@ test('static demo sample responder serves all dashboard/app sections, simulation
   assert.equal(optRes.status, 200);
   assert.ok(optRes.data.selectedActions.length > 0);
 
+  const frRes = await handleDemoApiRequest({
+    method: 'post',
+    url: '/recommendations/frontier',
+    data: { period: '2026-05', maxPaybackMonths: 48 },
+  });
+  assert.equal(frRes.status, 200);
+  assert.ok(frRes.data.points.length >= 2);
+
   for (const writeReq of [
     { method: 'post', url: '/activities', data: {} },
     { method: 'delete', url: '/activities/demo-act-0501' },

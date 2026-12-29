@@ -17,7 +17,7 @@ class PythonServiceUnavailableError extends Error {
 }
 
 function getPythonBaseUrl() {
-  return process.env.PYTHON_SERVICE_URL || 'http://127.0.0.1:8000';
+  return (process.env.PYTHON_SERVICE_URL || 'http://127.0.0.1:8000').trim().replace(/\/+$/, '');
 }
 
 function safePythonEndpoint(raw = getPythonBaseUrl()) {
@@ -63,6 +63,19 @@ function handlePythonError(err, method, endpointPath) {
   const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : null;
   const allowedCodes = ['ECONNREFUSED', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNRESET', 'ERR_NETWORK'];
   const code = allowedCodes.includes(err?.code) ? err.code : status ? `HTTP_${status}` : 'UNKNOWN';
+
+  if (status === 401 || status === 403) {
+    // Upstream internal auth rejections must never appear as end-user 401/403 responses.
+    console.error(
+      `[PythonClient Error] upstream internal authentication failed (${code} on ${method} ${endpointPath}) — verify INTERNAL_SERVICE_SECRET matches on backend and Python services`
+    );
+    throw new PythonServiceUnavailableError(UNAVAILABLE_MESSAGE, {
+      code,
+      method,
+      url: endpointPath,
+    });
+  }
+
   // Upstream response bodies and exception messages can contain document data or credentials.
   console.error(`[PythonClient Error] request failed (${code})`);
 
