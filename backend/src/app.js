@@ -31,22 +31,25 @@ if (trustProxyEnv === 'true') {
   app.set('trust proxy', 1);
 }
 
-function resolveCorsOrigin() {
-  const raw = process.env.CLIENT_URL;
-  if (typeof raw === 'string' && raw.trim()) {
-    const allowed = raw
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s && s !== '*');
-    if (allowed.length === 0) return false;
-    return allowed.length === 1 ? allowed[0] : allowed;
+function resolveCorsOrigins() {
+  const origins = new Set(['https://ecoledgerapp.vercel.app']);
+  if (!isProduction()) {
+    origins.add('http://localhost:5173');
+    origins.add('http://127.0.0.1:5173');
   }
-  if (isProduction()) {
-    return false;
+  for (const entry of (process.env.CLIENT_URL || '').split(',').map(s => s.trim())) {
+    try {
+      const url = new URL(entry);
+      if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
+          url.pathname === '/' && !url.search && !url.hash) origins.add(url.origin);
+    } catch {
+      // Invalid and wildcard entries never grant credentialed access.
+    }
   }
-  return ['http://localhost:5173', 'http://127.0.0.1:5173'];
+  return origins;
 }
 
+const corsOrigins = resolveCorsOrigins();
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: 'same-site' },
@@ -55,10 +58,22 @@ app.use(
 );
 app.use(
   cors({
-    origin: resolveCorsOrigin(),
+    origin: (origin, callback) => callback(null, Boolean(origin && corsOrigins.has(origin))),
     credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With'],
   })
 );
+// Cross-site refresh cookies require SameSite=None in production. Reject
+// untrusted browser origins on cookie-bearing authentication mutations.
+app.use('/api/v1/auth', (req, res, next) => {
+  const hasRefreshCookie = /(?:^|;\s*)ecoledger_refresh_token=/.test(req.headers.cookie || '');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && hasRefreshCookie &&
+      req.headers.origin && !corsOrigins.has(req.headers.origin)) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+  next();
+});
 app.use(express.json({ limit: '5mb' }));
 
 const logMounts = new Set([

@@ -203,7 +203,7 @@ test('NODE_ENV=production sets Secure attribute on refresh cookie set and clear 
     assert.ok(loginCookie);
     assert.match(loginCookie.raw, /;\s*Secure(?:;|$)/i);
     assert.match(loginCookie.raw, /HttpOnly/i);
-    assert.match(loginCookie.raw, /SameSite=Lax/i);
+    assert.match(loginCookie.raw, /SameSite=None/i);
 
     const logout = await request(app)
       .post('/api/v1/auth/logout')

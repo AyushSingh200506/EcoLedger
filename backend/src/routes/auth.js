@@ -44,7 +44,7 @@ function parseCookies(req) {
 function getRefreshCookieOptions() {
   return {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: isProduction() ? 'none' : 'lax',
     secure: isProduction(),
     path: '/api/v1/auth',
     maxAge: REFRESH_COOKIE_MAX_AGE_MS,

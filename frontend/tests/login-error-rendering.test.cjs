@@ -37,23 +37,24 @@ function renderLogin(failure) {
   return { find: type => find(tree, type), render, markup: () => renderToStaticMarkup(tree) };
 }
 
-test('login and demo render a message when the API error is an object', async () => {
-  for (const action of ['form', 'button']) {
-    const ui = renderLogin({ response: { data: { error: { message: 'Service unavailable', code: 'TEMP' } } } });
-    const element = ui.find(action);
-    if (action === 'form') await element.props.onSubmit({ preventDefault() {} });
-    else await element.props.onClick();
-    ui.render();
-    assert.match(ui.markup(), /Service unavailable/);
-  }
+test('login renders a message when the API error is an object', async () => {
+  const ui = renderLogin({ response: { data: { error: { message: 'Service unavailable', code: 'TEMP' } } } });
+  await ui.find('form').props.onSubmit({ preventDefault() {} });
+  ui.render();
+  assert.match(ui.markup(), /Service unavailable/);
 });
 
-test('login and demo handle unrenderable error payloads and preserve string messages', async () => {
-  for (const [error, expected] of [[{ details: ['invalid'] }, 'Failed to launch demo'],
-    ['Demo account is not initialized', 'Demo account is not initialized']]) {
+test('login handles unrenderable error payloads and preserves string messages', async () => {
+  for (const [error, expected] of [[{ details: ['invalid'] }, 'Login failed'],
+    ['Invalid credentials', 'Invalid credentials']]) {
     const ui = renderLogin({ response: { data: { error } } });
-    await ui.find('button').props.onClick();
+    await ui.find('form').props.onSubmit({ preventDefault() {} });
     ui.render();
     assert.ok(ui.markup().includes(expected));
   }
+});
+
+test('login links to the public sample view without calling demo login', () => {
+  const ui = renderLogin(new Error('No authentication should be attempted'));
+  assert.equal(ui.find('a').props.to, '/demo');
 });

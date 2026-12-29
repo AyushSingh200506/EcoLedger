@@ -13,6 +13,7 @@ import Simulator from './pages/Simulator';
 import Reports from './pages/Reports';
 import Passport from './pages/Passport';
 import CompanyProfile from './pages/CompanyProfile';
+import DemoMode from './pages/DemoMode';
 
 function ProtectedRoute({ children }) {
   const { user, loading, sessionError, refreshSession, forgetSession } = useAuth();
@@ -34,10 +35,9 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
-export default function App() {
+function ApplicationRoutes() {
   return (
     <AuthProvider>
-      <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
@@ -60,7 +60,17 @@ export default function App() {
             <Route path="profile" element={<CompanyProfile />} />
           </Route>
         </Routes>
-      </BrowserRouter>
     </AuthProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/demo" element={<DemoMode />} />
+        <Route path="*" element={<ApplicationRoutes />} />
+      </Routes>
+    </BrowserRouter>
   );
 }

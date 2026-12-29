@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { authErrorMessage } from '../utils/authErrorMessage';
 
 export default function Login() {
-  const { login, demoLogin } = useAuth();
+  const { login } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -26,19 +26,6 @@ export default function Login() {
     }
   };
 
-  const handleDemo = async () => {
-    setError('');
-    setBusy(true);
-    try {
-      await demoLogin();
-      navigate('/');
-    } catch (err) {
-      setError(authErrorMessage(err, 'Failed to launch demo'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8 space-y-6">
@@ -52,25 +39,23 @@ export default function Login() {
           </div>
         </div>
 
-        {/* One-Click Hackathon Demo */}
+        {/* Public sample presentation */}
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-emerald-800 uppercase tracking-wide flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5" /> Live Hackathon Demo
+              <Sparkles className="w-3.5 h-3.5" /> Explore Demo Mode
             </span>
-            <span className="text-[11px] text-emerald-700">Pre-seeded MSME</span>
+            <span className="text-[11px] text-emerald-700">Sample data</span>
           </div>
           <p className="text-xs text-emerald-900">
-            Explore <strong>ABC Manufacturing Pvt. Ltd.</strong> with 3 months of Scope 1/2/3 records, hotspots, and ROI recommendations.
+            Explore a fictional manufacturing company’s emissions, invoices and decarbonization plan.
           </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleDemo}
+          <Link
+            to="/demo"
             className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm rounded-lg flex items-center justify-center gap-2 transition disabled:opacity-50"
           >
-            Try Demo Company <ArrowRight className="w-4 h-4" />
-          </button>
+            Explore Sample Dashboard <ArrowRight className="w-4 h-4" />
+          </Link>
         </div>
 
         <div className="relative flex py-1 items-center">
