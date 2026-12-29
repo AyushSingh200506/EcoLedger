@@ -3,6 +3,13 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Leaf, Sparkles, ArrowRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
+function authErrorMessage(err, fallback) {
+  const error = err?.response?.data?.error;
+  if (typeof error === 'string' && error.trim()) return error;
+  if (typeof error?.message === 'string' && error.message.trim()) return error.message;
+  return fallback;
+}
+
 export default function Login() {
   const { login, demoLogin } = useAuth();
   const navigate = useNavigate();
@@ -19,7 +26,7 @@ export default function Login() {
       await login(email, password);
       navigate('/');
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed');
+      setError(authErrorMessage(err, 'Login failed'));
     } finally {
       setBusy(false);
     }
@@ -32,7 +39,7 @@ export default function Login() {
       await demoLogin();
       navigate('/');
     } catch (err) {
-      setError(err.response?.data?.error || 'Failed to launch demo');
+      setError(authErrorMessage(err, 'Failed to launch demo'));
     } finally {
       setBusy(false);
     }
