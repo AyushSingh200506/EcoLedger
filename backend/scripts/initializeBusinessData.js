@@ -1,82 +1,12 @@
 // No environment-file loading. Each command requires explicit operator approval.
-const fs = require('node:fs/promises');
-const path = require('node:path');
-const { randomUUID } = require('node:crypto');
 const mongoose = require('mongoose');
 const { acquireOwnership, startRenewal } = require('../src/services/migrationOwnership');
 const { verifyMongoStartup } = require('../src/services/databaseStartupGate');
 const { loadEnvFiles } = require('../src/config/env');
 
-const isHexId = value => typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value);
-
-async function initializeLocalDemo(filePath) {
-  const { DEMO_EMAIL, DEMO_OPERATION } = require('../src/services/demoIdentity');
-  const file = path.resolve(filePath);
-  const raw = await fs.readFile(file, 'utf8');
-  const data = JSON.parse(raw.replace(/^\uFEFF/, ''));
-  if (!data || Array.isArray(data) || typeof data !== 'object') {
-    throw Object.assign(new Error(), { code: 'INVALID_LOCAL_DATABASE' });
-  }
-  const migrations = Array.isArray(data.DatabaseMigration) ? data.DatabaseMigration : [];
-  const migration = migrations.find(record => record?._id === 'invoice-identity-v1');
-  if (migration?.version !== 1 || migration?.state !== 'completed' ||
-      migration?.verification?.consistency !== true || migration?.verification?.index !== true) {
-    throw Object.assign(new Error(), { code: 'LOCAL_MIGRATION_REQUIRED' });
-  }
-  const users = Array.isArray(data.User) ? data.User : [];
-  const orgs = Array.isArray(data.Organization) ? data.Organization : [];
-  const ops = Array.isArray(data.EcoledgerBusinessOperation) ? data.EcoledgerBusinessOperation : [];
-  const prior = ops.find(record => record?._id === DEMO_OPERATION);
-  if (prior) {
-    const user = users.find(u => u?._id === prior.userId && u?.email === DEMO_EMAIL);
-    const org = user ? orgs.find(o => o?._id === user.organizationId) : null;
-    if (prior.version !== 1 || prior.state !== 'completed' || !user || user.role !== 'owner' ||
-        user.isVerified !== true || !isHexId(user._id) || !isHexId(user.organizationId) ||
-        !org || prior.organizationId !== user.organizationId) {
-      throw Object.assign(new Error(), { code: 'DEMO_STATE_CONFLICT' });
-    }
-    return { state: 'already_initialized' };
-  }
-  const matches = users.filter(u => u?.email === DEMO_EMAIL);
-  if (matches.length !== 1) throw Object.assign(new Error(), { code: 'DEMO_STATE_CONFLICT' });
-  const user = matches[0];
-  const org = orgs.find(o => o?._id === user.organizationId);
-  if (user.role !== 'owner' || user.isVerified !== true || !isHexId(user._id) ||
-      !isHexId(user.organizationId) || !org) {
-    throw Object.assign(new Error(), { code: 'DEMO_STATE_CONFLICT' });
-  }
-  data.EcoledgerBusinessOperation = [
-    ...ops.filter(record => record?._id !== DEMO_OPERATION),
-    { _id: DEMO_OPERATION, version: 1, state: 'completed', userId: user._id,
-      organizationId: user.organizationId, createdAt: new Date().toISOString() },
-  ];
-  const temp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + randomUUID() + '.tmp');
-  const handle = await fs.open(temp, 'wx', 0o600);
-  try { await handle.writeFile(JSON.stringify(data, null, 2)); await handle.sync(); }
-  finally { await handle.close(); }
-  await fs.rename(temp, file);
-  return { state: 'completed' };
-}
-
 async function main(args = process.argv.slice(2)) {
   loadEnvFiles();
   const [command, ...options] = args;
-  const localDemo = command === 'demo' && options[0] === '--local';
-  if (localDemo) {
-    if (options.length !== 5 || options[1] !== '--file' || !options[2] ||
-        !options.includes('--apply') || !options.includes('--single-owner') ||
-        !options[2].toLowerCase().endsWith('.json') || path.basename(options[2]).startsWith('.env')) {
-      throw Object.assign(new Error(), { code: 'INVALID_ARGUMENTS' });
-    }
-    if (process.env.NODE_ENV !== 'development') {
-      throw Object.assign(new Error(), { code: 'DEVELOPMENT_ONLY' });
-    }
-    if (process.env.DEMO_MODE !== 'true') {
-      throw Object.assign(new Error(), { code: 'DEMO_MODE_REQUIRED' });
-    }
-    console.log(JSON.stringify(await initializeLocalDemo(options[2])));
-    return;
-  }
   const valid = command === 'factors' || command === 'demo'
     ? options.length === 1 && options[0] === '--apply'
     : command === 'recover' && options.length === 3 && options[0] === '--organization' &&
@@ -142,8 +72,7 @@ async function main(args = process.argv.slice(2)) {
 }
 
 if (require.main === module) main().catch(error => {
-  const allowed = ['INVALID_ARGUMENTS', 'DEVELOPMENT_ONLY', 'DEMO_MODE_REQUIRED', 'MONGODB_REQUIRED',
-    'REPLICA_SET_REQUIRED', 'INVALID_LOCAL_DATABASE', 'LOCAL_MIGRATION_REQUIRED',
+  const allowed = ['INVALID_ARGUMENTS', 'DEVELOPMENT_ONLY', 'MONGODB_REQUIRED', 'REPLICA_SET_REQUIRED',
     'MIGRATION_OWNERSHIP_BUSY', 'MIGRATION_OWNERSHIP_LOST', 'FACTOR_MANIFEST_MISMATCH',
     'FACTOR_VERIFICATION_UPGRADE_REQUIRES_REVIEW', 'DEMO_STATE_CONFLICT', 'DEMO_DATABASE_REQUIRED',
     'ORGANIZATION_NOT_FOUND'];
@@ -151,4 +80,4 @@ if (require.main === module) main().catch(error => {
     'Operation failed. Check readiness and operation state before retrying.'));
   process.exitCode = 1;
 });
-module.exports = { main, initializeLocalDemo };
+module.exports = { main };

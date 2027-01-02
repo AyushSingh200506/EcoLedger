@@ -61,14 +61,3 @@ startup. Drain older backend instances before upgrading so they cannot read
 legacy partial deployments. Local JSON and standalone MongoDB
 do not provide these transaction guarantees and are unsupported by these
 commands. Startup still supports separately prepared local JSON for development.
-
-For an offline, already-migrated local JSON development database containing a
-single verified `owner@abcmanufacturing.com` demo owner and matching organization,
-stop all processes using the file, back it up, set `NODE_ENV=development` and
-`DEMO_MODE=true`, and run:
-
-    node backend/scripts/initializeBusinessData.js demo --local --file <path.json> --apply --single-owner
-
-This records the `demo-company-v1` authorization journal atomically without
-modifying activities or factors, refuses unmigrated or conflicting state, and is
-idempotent on repeat runs. Never use demo initialization in staging or production.
